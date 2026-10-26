@@ -46,7 +46,7 @@ module z_core_branch_pred #(
 localparam STRONG_TAKEN = 3, WEAK_TAKEN = 2, WEAK_NOT_TAKEN = 1, STRONG_NOT_TAKEN = 0;
 localparam STRONG_GLOBAL_HISTORY = 3, WEAK_GLOBAL_HISTORY = 2, WEAK_LOCAL = 1, STRONG_LOCAL = 0;
 localparam BRANCH_TARGET_BUFF_ADDR_WIDTH = $clog2(TABLE_DEPTH);
-localparam BRANCH_TABLE_TAG_WIDTH = ADDR_WIDTH - 2 - BRANCH_TARGET_BUFF_ADDR_WIDTH;
+localparam BRANCH_TABLE_TAG_WIDTH = ADDR_WIDTH - 1 - BRANCH_TARGET_BUFF_ADDR_WIDTH;
 integer j,i;
 
 wire is_branch_or_jump = is_branch || is_jump;
@@ -64,10 +64,10 @@ reg branch_table_valid [TABLE_DEPTH-1:0];
 reg branch_table_is_jump [TABLE_DEPTH-1:0];
 
 wire [BRANCH_TABLE_TAG_WIDTH-1:0] tag_wr = inst_addr_wr[ADDR_WIDTH-1:ADDR_WIDTH-BRANCH_TABLE_TAG_WIDTH];
-wire [BRANCH_TARGET_BUFF_ADDR_WIDTH-1:0] addr_wr_pc = inst_addr_wr[BRANCH_TARGET_BUFF_ADDR_WIDTH+1:2];
+wire [BRANCH_TARGET_BUFF_ADDR_WIDTH-1:0] addr_wr_pc = inst_addr_wr[BRANCH_TARGET_BUFF_ADDR_WIDTH:1];
 
 wire [BRANCH_TABLE_TAG_WIDTH-1:0] tag_rd = inst_addr_rd[ADDR_WIDTH-1:ADDR_WIDTH-BRANCH_TABLE_TAG_WIDTH];
-wire [BRANCH_TARGET_BUFF_ADDR_WIDTH-1:0] addr_rd_pc = inst_addr_rd[BRANCH_TARGET_BUFF_ADDR_WIDTH+1:2];
+wire [BRANCH_TARGET_BUFF_ADDR_WIDTH-1:0] addr_rd_pc = inst_addr_rd[BRANCH_TARGET_BUFF_ADDR_WIDTH:1];
 
 wire [BRANCH_TARGET_BUFF_ADDR_WIDTH-1:0] addr_rd = torunament_branch_state[addr_rd_pc][1] ? addr_rd_pc ^ global_history_shift_reg : addr_rd_pc;
 wire [BRANCH_TARGET_BUFF_ADDR_WIDTH-1:0] addr_wr = torunament_branch_state[addr_wr_pc][1] ? addr_wr_pc ^ ghr_snapshot : addr_wr_pc;

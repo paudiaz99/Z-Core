@@ -47,7 +47,7 @@ All CSRs are accessed through the 12-bit CSR address field in the instruction (`
 
 | Address | Name | Access | Description |
 |---------|------|--------|-------------|
-| `0x301` | `misa` | RO | ISA description — hardwired to RV32IM (`0x40001100`) |
+| `0x301` | `misa` | RO | ISA description — hardwired to RV32IMAC (`0x40001105`) |
 
 ### Machine Trap Setup
 
@@ -139,7 +139,7 @@ The `mip` register is **read-only** — pending bits are driven directly by the 
 | 0 | 11 | Environment Call | `ECALL` instruction executed |
 
 > [!NOTE]
-> `0x00000000` (all-zeros instruction) acts as a NOP (architectural hint) and does **not** trigger an illegal instruction exception. This prevents infinite trap loops when executing uninitialized memory.
+> `0x0000` is an illegal compressed instruction (cause 2, `mtval=0`). Use real NOPs or a halt loop for instruction padding.
 
 ## Trap Handling Logic
 
@@ -287,7 +287,7 @@ trap_handler:
 
 is_exception:
     # Handle exception (ECALL, Illegal Inst, etc.)
-    # IMPORTANT: Must advance mepc by 4 for synchronous exceptions!
+    # Advance mepc by the faulting instruction length (2 or 4 bytes; this example uses 4).
     csrr t1, mepc
     addi t1, t1, 4
     csrw mepc, t1
@@ -395,7 +395,7 @@ Z-Core implements strict alignment checks in the **Execute (EX)** stage. Any mis
 
 | Instruction Type | Alignment Requirement | mcause |
 |------------------|-----------------------|--------|
-| **Branch/Jump**  | 4-byte boundary (target[1:0] == 0) | 0 (Instruction Misaligned) |
+| **Branch/Jump**  | 2-byte boundary (IALIGN=16); JALR clears bit 0 | Even targets are legal |
 | **LW**           | 4-byte boundary (addr[1:0] == 0)   | 4 (Load Misaligned) |
 | **LH / LHU**     | 2-byte boundary (addr[0] == 0)     | 4 (Load Misaligned) |
 | **SW**           | 4-byte boundary (addr[1:0] == 0)   | 6 (Store Misaligned) |

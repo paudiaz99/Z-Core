@@ -24,7 +24,7 @@ SOFTWARE.
 
 // **************************************************
 //        Z-Core Control Unit Testbench
-//    Comprehensive test suite for RV32IM+Zicsr instructions
+//    Comprehensive test suite for RV32IMAC+Zicsr instructions
 // **************************************************
 
 module z_core_control_u_tb;
@@ -83,6 +83,14 @@ module z_core_control_u_tb;
 
     // A-extension monitors (Tests 61+)
     integer amo_store_miss_count = 0;
+
+    integer rvc_case, rvc_irq_start, rvc_irq_end, rvc_fault_pc;
+    reg [31:0] rvc_bad;
+    integer rvc_split_misses=0, rvc_contention=0, rvc_held_fills=0, rvc_traps=0;
+    integer rvc_warm_count=0, rvc_warm_bubbles=0, rvc_warm_misses=0, rvc_forbidden_reads=0;
+    integer rvc_fault_data_requests=0;
+    reg rvc_warm_enabled=0, rvc_warm_active=0;
+
 
 
     // Interconnect Parameters
@@ -466,6 +474,46 @@ module z_core_control_u_tb;
             end
             if (uut.mem_op_is_write_buffer_r && uut.mem_op_pending && uut.mem_ready)
                 wb_axi_complete_count <= wb_axi_complete_count + 1;
+        end
+    end
+
+    always @(posedge clk) begin
+        if (!rstn) begin
+            rvc_split_misses <= 0;
+            rvc_contention <= 0;
+            rvc_held_fills <= 0;
+            rvc_traps <= 0;
+            rvc_warm_count <= 0;
+            rvc_warm_bubbles <= 0;
+            rvc_warm_misses <= 0;
+            rvc_forbidden_reads <= 0;
+            rvc_fault_data_requests <= 0;
+            rvc_warm_active <= 0;
+        end else begin
+            if (uut.inst_cache_miss_pulse && uut.PC[1] &&
+                uut.fetch_demand_addr == (uut.PC & ~32'd3)+4)
+                rvc_split_misses <= rvc_split_misses+1;
+            if (uut.fetch_demand_miss && uut.ex_mem_valid &&
+                (uut.ex_mem_is_load || uut.ex_mem_is_store))
+                rvc_contention <= rvc_contention+1;
+            if (uut.fetch_fill_valid && uut.stall) rvc_held_fills <= rvc_held_fills+1;
+            if (uut.trap_enter_r) rvc_traps <= rvc_traps+1;
+            if (uut.fetch_wait && uut.mem_req && uut.mem_addr >= 32'h04000000)
+                rvc_forbidden_reads <= rvc_forbidden_reads+1;
+            if (uut.mem_op_pending && uut.mem_req && uut.mem_addr >= 32'h05000000)
+                rvc_fault_data_requests <= rvc_fault_data_requests+1;
+            if (rvc_warm_enabled) begin
+                if (!rvc_warm_active && uut.consume_inst && uut.PC==2 && uut.reg_file.reg_r8_q==1) begin
+                    rvc_warm_active <= 1;
+                    rvc_warm_count <= 1;
+                end else if (rvc_warm_active && uut.PC<66) begin
+                    if (uut.consume_inst) rvc_warm_count <= rvc_warm_count+1;
+                    if (!uut.consume_inst || uut.stall) rvc_warm_bubbles <= rvc_warm_bubbles+1;
+                    if (uut.inst_cache_miss_pulse) rvc_warm_misses <= rvc_warm_misses+1;
+                end else if (rvc_warm_active) begin
+                    rvc_warm_active <= 0;
+                end
+            end
         end
     end
 
@@ -939,7 +987,7 @@ module z_core_control_u_tb;
             u_axil_ram.mem[7] = 32'h10602423;
             // NOPs
             u_axil_ram.mem[8] = 32'h00000013;
-            u_axil_ram.mem[9] = 32'h00000013;
+            u_axil_ram.mem[9] = 32'h0000006f; // Halt
         end
     endtask
 
@@ -1017,7 +1065,7 @@ module z_core_control_u_tb;
             u_axil_ram.mem[8] = 32'h10902023;
             // NOPs
             u_axil_ram.mem[9] = 32'h00000013;
-            u_axil_ram.mem[10] = 32'h00000013;
+            u_axil_ram.mem[10] = 32'h0000006f; // Halt
         end
     endtask
 
@@ -2777,7 +2825,7 @@ module z_core_control_u_tb;
         check_reg(7, 55, "AMOADD.W after traps");
         check_reg(9, 1, "SC.W fails after trap");
         check_mem(32'h0580, 56, "AMOADD.W stored, failed SC did not");
-        check_reg(30, 32'h40001101, "misa reports A, I, M");
+        check_reg(30, 32'h40001105, "misa reports A, C, I, M");
 
         // ==========================================
         // Test 66: AMOs thrashing one 2-way set from a warm loop: every
@@ -2797,6 +2845,198 @@ module z_core_control_u_tb;
         check_mem(32'h0700, 14, "A after 4 increments");
         check_mem(32'h0B00, 24, "B after 4 increments");
         check_mem(32'h0F00, 34, "C after 4 increments");
+
+        load_test67_rvc_alu();
+        reset_cpu();
+        #12000;
+        $display("\n=== Test 67 Results: RV32C ALU, Limits and HINTs ===");
+        check_reg(8, 6, "C.ADDI/SLLI/SRLI");
+        check_reg(9, 14, "C.SUB/XOR/OR/AND");
+        check_reg(10, 14, "C.SRAI/ANDI");
+        check_reg(11, 32'hfffff000, "C.LUI negative immediate");
+        check_reg(13, 20, "C.MV/ADD and zero-shift HINT");
+        check_reg(16, 32'hffffffe0, "C.LI minimum immediate");
+        check_reg(17, 31, "C.LI maximum immediate");
+        check_reg(18, 32'hfffe0000, "C.LUI minimum immediate");
+        check_reg(19, 32'h0001f000, "C.LUI maximum immediate");
+        check_reg(20, 32'h80000000, "C.SLLI maximum shift");
+        check_reg(21, 32'hffffffff, "C.SRAI maximum shift");
+        check_reg(22, 1, "C.SRLI maximum shift");
+        check_reg(15, 32'hffffffe0, "C.ANDI negative immediate");
+        check_int(rvc_traps, 0, "All HINTs are harmless");
+        check_int(rvc_split_misses>0, 1, "Cold split fetch exercised");
+
+        load_test68_rvc_memory();
+        reset_cpu();
+        #20000;
+        $display("\n=== Test 68 Results: RV32C Memory and Dependencies ===");
+        check_reg(2, 'hff0, "C.ADDI16SP min/max");
+        check_reg(8, 'hff4, "C.ADDI4SPN minimum");
+        check_reg(9, 'h13ec, "C.ADDI4SPN maximum");
+        check_reg(11, 42, "C.LW to C.ADD dependency");
+        check_reg(12, 41, "C.LWSP to C.ADDI dependency");
+        check_reg(13, 41, "C.LW to C.SW dependency");
+        check_reg(14, 82, "C.LW same-register consumer");
+        check_reg(30, 62, "C.LWSP noncompact register");
+        check_mem('h1070, 21, "C.SW maximum offset");
+        check_mem('h10ec, 42, "C.SWSP maximum offset");
+        check_mem('h13ec, 41, "C.SW zero offset");
+        check_mem('hff4, 41, "C.LW forwarded to C.SW");
+        check_mem('hff0, 31, "C.SWSP zero offset");
+        check_int(rvc_contention>0, 1, "Data and split-fetch contention");
+        check_int(rvc_held_fills>0, 1, "Fetch fill retained during stall");
+        check_int(rvc_traps, 0, "Mixed memory flow did not trap");
+        verify_counters(13, 13, -1, "Test 68");
+
+        load_test69_rvc_control();
+        reset_cpu();
+        #14000;
+        $display("\n=== Test 69 Results: RV32C Branches and Calls ===");
+        check_reg(9, 4, "C.BNEZ taken and not taken");
+        check_reg(20, 0, "C.BEQZ squashed wrong path");
+        check_reg(21, 0, "Halfword target squashed path");
+        check_reg(18, 18, "C.JAL link PC+2");
+        check_reg(19, 26, "C.JALR link PC+2");
+        check_reg(22, 34, "Split JAL link PC+4");
+        check_reg(10, 3, "C.JR returned to halfword PC");
+        check_reg(11, 4, "C.JALR call completed");
+        check_reg(12, 5, "Split JALR return completed");
+        check_reg(23, 17, "Mixed control flow completed");
+        check_int(rvc_traps, 0, "Even jump targets are legal");
+
+        $display("\n=== Test 70: RV32C Illegal Encodings, EBREAK and MRET ===");
+        for (rvc_case=0; rvc_case<20; rvc_case=rvc_case+1) begin
+            case (rvc_case)
+                0:rvc_bad='h0000; 1:rvc_bad='h0004; 2:rvc_bad='h6101; 3:rvc_bad='h6001;
+                4:rvc_bad='h4002; 5:rvc_bad='h8002; 6:rvc_bad='h9c01; 7:rvc_bad='h9c21;
+                8:rvc_bad='h2000; 9:rvc_bad='h6000; 10:rvc_bad='ha000; 11:rvc_bad='he000;
+                12:rvc_bad='h2002; 13:rvc_bad='h6002; 14:rvc_bad='ha002; 15:rvc_bad='he002;
+                16:rvc_bad='h1002; 17:rvc_bad='h9001; 18:rvc_bad='h9002; default:rvc_bad='hffffffff;
+            endcase
+            load_test70_rvc_trap(rvc_bad);
+            reset_cpu();
+            #8000;
+            check_reg(20, rvc_case==18?3:2, "C trap cause");
+            check_reg(21, 10, "mepc preserves halfword address");
+            check_reg(22, rvc_case==18?10:rvc_bad, "mtval preserves original encoding");
+            check_reg(24, 1, "Trap handler executed once");
+            check_reg(8, 17, "MRET resumed correct instruction");
+            check_int(rvc_traps, 1, "Exactly one architectural trap");
+        end
+
+        load_test71_rvc_throughput();
+        rvc_warm_enabled=1;
+        reset_cpu();
+        #20000;
+        rvc_warm_enabled=0;
+        $display("\n=== Test 71 Results: RV32C Warm Split Stream ===");
+        check_reg(9, 48, "All three mixed-width passes");
+        check_int(rvc_warm_count, 16, "Sixteen warm straddling instructions");
+        check_int(rvc_warm_bubbles, 0, "No recurring boundary bubbles");
+        check_int(rvc_warm_misses, 0, "No lookahead-only memory requests");
+        check_int(rvc_traps, 0, "Warm stream completed without traps");
+
+        load_test72_rvc_mmio();
+        gpio_test_en=0;
+        gpio_test_drive=0;
+        reset_cpu();
+        #16000;
+        $display("\n=== Test 72 Results: RV32C Uncached MMIO ===");
+        check_reg(10, 31, "C.LW reads actual GPIO pins");
+        check_reg(11, 32, "Uncached C.LW to C.ADDI");
+        check_reg(12, 31, "C.LW reads GPIO direction");
+        check_reg(14, 32, "C.SW updates actual GPIO pins");
+        check_mem('h900, 32, "MMIO result stored through C.SW");
+        check_int(rvc_traps, 0, "Uncached compressed flow did not trap");
+        verify_counters(4, 3, -1, "Test 72");
+
+        load_test73_rvc_cache_wrap();
+        reset_cpu();
+        #14000;
+        $display("\n=== Test 73 Results: RV32C Cache Wrap and Tag Conflicts ===");
+        check_reg(10, 2, "Split function fetched after eviction");
+        check_reg(11, 1, "Conflicting split function executed");
+        check_reg(18, 8, "First call return address");
+        check_reg(19, 18, "Split call return address");
+        check_reg(20, 28, "Evicted caller resumed correctly");
+        check_int(rvc_split_misses>=3, 1, "I-cache index wrap misses exercised");
+        check_int(rvc_traps, 0, "Cache conflicts preserve instruction PC");
+
+        load_test74_rvc_timer_irq();
+        reset_cpu();
+        #20000;
+        $display("\n=== Test 74 Results: Timer IRQ in Mixed-Width Loop ===");
+        check_reg(10, 100, "Compressed increments not lost/repeated");
+        check_reg(12, 100, "Split increments not lost/repeated");
+        check_reg(11, 0, "Interrupted branch loop completed");
+        check_reg(20, 32'h80000007, "Actual timer interrupt cause");
+        check_reg(24, 1, "Mixed-width IRQ handler executed once");
+        check_int(uut.reg_file.reg_r21_q>=rvc_irq_start && uut.reg_file.reg_r21_q<rvc_irq_end,
+                  1, "Interrupt mepc lies in loop");
+        check_int(uut.reg_file.reg_r21_q[0], 0, "Interrupt mepc is even");
+        check_int(rvc_traps, 1, "Exactly one timer interrupt");
+
+        $display("\n=== Test 75: RV32C Instruction Access Faults ===");
+        for (rvc_case=0; rvc_case<2; rvc_case=rvc_case+1) begin
+            load_test75_rvc_fetch_fault(rvc_case==0);
+            reset_cpu();
+            #10000;
+            check_reg(20, 1, "Instruction access fault cause");
+            check_reg(21, rvc_case==0?32'h03fffffe:32'h04000000, "Access fault instruction start");
+            check_reg(22, 32'h04000000, "Access fault inaccessible halfword");
+            check_reg(24, 1, "Fetch fault handled once");
+            check_int(rvc_forbidden_reads, 0, "No instruction bus reads into MMIO");
+            check_int(rvc_traps, 1, "Exactly one fetch fault");
+        end
+
+        load_test76_rvc_displacements();
+        reset_cpu();
+        #20000;
+        $display("\n=== Test 76 Results: RV32C Displacement Limits ===");
+        check_reg(10, 1, "C.JAL maximum positive offset");
+        check_reg(11, 1, "C.JAL minimum negative offset");
+        check_reg(18, 'h102, "Positive C.JAL halfword link");
+        check_reg(19, 'h1002, "Negative C.JAL halfword link");
+        check_reg(12, 1, "C.BNEZ minimum negative offset");
+        check_reg(13, 1, "C.BEQZ maximum positive offset");
+        check_reg(14, 1, "Limit-offset not-taken branches");
+        check_reg(15, 1, "C.J maximum positive offset");
+        check_reg(16, 1, "C.J minimum negative offset");
+        check_reg(28, 0, "Positive branch squashed marker");
+        check_reg(29, 0, "Negative branch squashed marker");
+        check_reg(30, 0, "BEQZ squashed marker");
+        check_reg(31, 0, "C.J squashed marker");
+        check_int(rvc_traps, 0, "Displacement limits did not trap");
+
+        load_test77_rvc_jalr_alias();
+        reset_cpu();
+        #14000;
+        $display("\n=== Test 77 Results: JALR Aliases and Wrong-Path Store ===");
+        check_reg(18, 14, "C.JALR reads old x1, writes link");
+        check_reg(19, 14, "C.JR preserves link register");
+        check_reg(20, 36, "32-bit JALR reads old x1");
+        check_reg(10, 1, "Odd C.JALR target clears bit zero");
+        check_reg(11, 1, "Odd C.JR target clears bit zero");
+        check_reg(12, 1, "Odd 32-bit JALR target clears bit zero");
+        check_reg(23, 17, "Aliased control flow completed");
+        check_reg(28, 0, "C.JR squashed wrong-path register");
+        check_mem('h600, 55, "C.JR squashed wrong-path store");
+        check_int(rvc_traps, 0, "Odd JALR operands did not trap");
+
+        $display("\n=== Test 78: RV32C Load/Store Alignment and Access Faults ===");
+        for (rvc_case=0; rvc_case<8; rvc_case=rvc_case+1) begin
+            load_test78_rvc_memory_fault(rvc_case);
+            reset_cpu();
+            #8000;
+            check_reg(20, (rvc_case < 4 ? 4 : 5) + 2*(rvc_case%2), "Compressed memory fault cause");
+            check_reg(21, rvc_fault_pc, "Compressed memory fault mepc");
+            check_reg(22, rvc_case<4?'h901:32'h05000000, "Compressed memory fault address");
+            check_reg(10, 31, "Faulting load preserves destination");
+            check_reg(11, 17, "MRET resumes after memory fault");
+            check_mem('h900, 32'hdeadbeef, "Faulting store preserves memory");
+            check_int(rvc_traps, 1, "Exactly one compressed memory trap");
+            check_int(rvc_fault_data_requests, 0, "Access fault never reaches AXI");
+        end
 
         // ==========================================
         // Final Summary
@@ -2836,6 +3076,7 @@ module z_core_control_u_tb;
         $display("|___________________________________________________________|");
         $display("");
         
+        if (fail_count != 0) $fatal(1, "Core regression failed: %0d failures", fail_count);
         $finish;
     end
 
@@ -3305,7 +3546,7 @@ module z_core_control_u_tb;
             
             // NOPs
             u_axil_ram.mem[25] = 32'h00000013;
-            u_axil_ram.mem[26] = 32'h00000013;
+            u_axil_ram.mem[26] = 32'h0000006f; // Halt
         end
     endtask
 
@@ -5912,6 +6153,348 @@ module z_core_control_u_tb;
             u_axil_ram.mem[32'h700 >> 2] = 32'd10;
             u_axil_ram.mem[32'hB00 >> 2] = 32'd20;
             u_axil_ram.mem[32'hF00 >> 2] = 32'd30;
+        end
+    endtask
+
+    task rvc_prepare;
+        integer i;
+        begin
+            for (i=0; i<2560; i=i+1) u_axil_ram.mem[i]=32'h00010001;
+        end
+    endtask
+
+    task load_test67_rvc_alu;
+        begin
+            $display("\n--- Loading Test 67: RV32C ALU, Limits and HINTs ---");
+            rvc_prepare();
+            u_axil_ram.mem[0] = 32'h04934415;
+            u_axil_ram.mem[1] = 32'h14790074;
+            u_axil_ram.mem[2] = 32'h8005040a;
+            u_axil_ram.mem[3] = 32'h85095561;
+            u_axil_ram.mem[4] = 32'h8c81893d;
+            u_axil_ram.mem[5] = 32'h8cc18ca9;
+            u_axil_ram.mem[6] = 32'h75fd8ce9;
+            u_axil_ram.mem[7] = 32'h96a286a6;
+            u_axil_ram.mem[8] = 32'h06810682;
+            u_axil_ram.mem[9] = 32'h007d0001;
+            u_axil_ram.mem[10] = 32'h60055001;
+            u_axil_ram.mem[11] = 32'h8036007e;
+            u_axil_ram.mem[12] = 32'h80019036;
+            u_axil_ram.mem[13] = 32'h58018401;
+            u_axil_ram.mem[14] = 32'h790148fd;
+            u_axil_ram.mem[15] = 32'h567d69fd;
+            u_axil_ram.mem[16] = 32'h8a32067e;
+            u_axil_ram.mem[17] = 32'h8ab2867d;
+            u_axil_ram.mem[18] = 32'h837d577d;
+            u_axil_ram.mem[19] = 32'h57fd8b3a;
+            u_axil_ram.mem[20] = 32'ha0019b81;
+        end
+    endtask
+
+    task load_test68_rvc_memory;
+        begin
+            $display("\n--- Loading Test 68: RV32C Memory and Dependencies ---");
+            rvc_prepare();
+            u_axil_ram.mem[0] = 32'h00001137;
+            u_axil_ram.mem[1] = 32'h617d7101;
+            u_axil_ram.mem[2] = 32'h1fe40040;
+            u_axil_ram.mem[3] = 32'h4555478d;
+            u_axil_ram.mem[4] = 32'h5c6cdc68;
+            u_axil_ram.mem[5] = 32'hdfae95aa;
+            u_axil_ram.mem[6] = 32'h167d567e;
+            u_axil_ram.mem[7] = 32'h4094c090;
+            u_axil_ram.mem[8] = 32'h4018c014;
+            u_axil_ram.mem[9] = 32'h17fd973a;
+            u_axil_ram.mem[10] = 32'h4ffdf3fd;
+            u_axil_ram.mem[11] = 32'h4f02c07e;
+            u_axil_ram.mem[12] = 32'ha0019f7e;
+        end
+    endtask
+
+    task load_test69_rvc_control;
+        begin
+            $display("\n--- Loading Test 69: RV32C Branches and Calls ---");
+            rvc_prepare();
+            u_axil_ram.mem[0] = 32'h44814411;
+            u_axil_ram.mem[1] = 32'h147d0485;
+            u_axil_ram.mem[2] = 32'hc019fc75;
+            u_axil_ram.mem[3] = 32'h4afd4a7d;
+            u_axil_ram.mem[4] = 32'h89062805;
+            u_axil_ram.mem[5] = 32'h05000293;
+            u_axil_ram.mem[6] = 32'h89869282;
+            u_axil_ram.mem[7] = 32'h036f0001;
+            u_axil_ram.mem[8] = 32'h8b1a0420;
+            u_axil_ram.mem[9] = 32'h04c0006f;
+            u_axil_ram.mem[16] = 32'h8082050d;
+            u_axil_ram.mem[20] = 32'h80820591;
+            u_axil_ram.mem[24] = 32'h00670615;
+            u_axil_ram.mem[25] = 32'h00010003;
+            u_axil_ram.mem[28] = 32'ha0014bc5;
+        end
+    endtask
+
+    task load_test70_rvc_trap(input [31:0] instruction);
+        begin
+            rvc_prepare();
+            u_axil_ram.mem[0] = 32'h20000293;
+            u_axil_ram.mem[1] = 32'h30529073;
+            u_axil_ram.mem[128] = 32'h34202a73;
+            u_axil_ram.mem[129] = 32'h34102af3;
+            u_axil_ram.mem[130] = 32'h34302b73;
+            u_axil_ram.mem[131] = 32'h8c930c05;
+            u_axil_ram.mem[133] = 32'h0073341c;
+            u_axil_ram.mem[134] = 32'h00013020;
+            u_axil_ram.mem[2] = {instruction[15:0], 16'h0001};
+            if (instruction == 32'hffffffff) begin
+                u_axil_ram.mem[3] = 32'h4445ffff;
+                u_axil_ram.mem[4] = 32'h0001a001;
+                u_axil_ram.mem[132] = 32'h9073004a;
+            end else begin
+                u_axil_ram.mem[3] = 32'ha0014445;
+                u_axil_ram.mem[132] = 32'h9073002a;
+            end
+        end
+    endtask
+
+    task load_test71_rvc_throughput;
+        begin
+            $display("\n--- Loading Test 71: RV32C Warm Split Stream ---");
+            rvc_prepare();
+            u_axil_ram.mem[0] = 32'h8493440d;
+            u_axil_ram.mem[1] = 32'h84930014;
+            u_axil_ram.mem[2] = 32'h84930014;
+            u_axil_ram.mem[3] = 32'h84930014;
+            u_axil_ram.mem[4] = 32'h84930014;
+            u_axil_ram.mem[5] = 32'h84930014;
+            u_axil_ram.mem[6] = 32'h84930014;
+            u_axil_ram.mem[7] = 32'h84930014;
+            u_axil_ram.mem[8] = 32'h84930014;
+            u_axil_ram.mem[9] = 32'h84930014;
+            u_axil_ram.mem[10] = 32'h84930014;
+            u_axil_ram.mem[11] = 32'h84930014;
+            u_axil_ram.mem[12] = 32'h84930014;
+            u_axil_ram.mem[13] = 32'h84930014;
+            u_axil_ram.mem[14] = 32'h84930014;
+            u_axil_ram.mem[15] = 32'h84930014;
+            u_axil_ram.mem[16] = 32'h147d0014;
+            u_axil_ram.mem[17] = 32'ha001fc5d;
+        end
+    endtask
+
+    task load_test72_rvc_mmio;
+        begin
+            $display("\n--- Loading Test 72: RV32C Uncached MMIO ---");
+            rvc_prepare();
+            u_axil_ram.mem[0] = 32'h04001437;
+            u_axil_ram.mem[1] = 32'hc40454fd;
+            u_axil_ram.mem[2] = 32'hc00444fd;
+            u_axil_ram.mem[3] = 32'h85aa4008;
+            u_axil_ram.mem[4] = 32'h44100585;
+            u_axil_ram.mem[5] = 32'hc00c8a7d;
+            u_axil_ram.mem[6] = 32'h06934018;
+            u_axil_ram.mem[7] = 32'h06864800;
+            u_axil_ram.mem[8] = 32'ha001c28c;
+        end
+    endtask
+
+    task load_test73_rvc_cache_wrap;
+        begin
+            $display("\n--- Loading Test 73: RV32C Cache Wrap and Tag Conflicts ---");
+            rvc_prepare();
+            u_axil_ram.mem[0] = 32'h3fe00293;
+            u_axil_ram.mem[1] = 32'h000280e7;
+            u_axil_ram.mem[2] = 32'h02938906;
+            u_axil_ram.mem[3] = 32'h80e77fe0;
+            u_axil_ram.mem[4] = 32'h89860002;
+            u_axil_ram.mem[5] = 32'h3fe00293;
+            u_axil_ram.mem[6] = 32'h000280e7;
+            u_axil_ram.mem[7] = 32'ha0018a06;
+            u_axil_ram.mem[255] = 32'h05130001;
+            u_axil_ram.mem[256] = 32'h80820015;
+            u_axil_ram.mem[511] = 32'h85930001;
+            u_axil_ram.mem[512] = 32'h80820015;
+        end
+    endtask
+
+    task load_test74_rvc_timer_irq;
+        begin
+            $display("\n--- Loading Test 74: Timer IRQ in Mixed-Width Loop ---");
+            rvc_prepare();
+            u_axil_ram.mem[0] = 32'h04002437;
+            u_axil_ram.mem[1] = 32'hc0044481;
+            u_axil_ram.mem[2] = 32'hc804c044;
+            u_axil_ram.mem[3] = 32'h06000493;
+            u_axil_ram.mem[4] = 32'h0293c444;
+            u_axil_ram.mem[5] = 32'h90732000;
+            u_axil_ram.mem[6] = 32'h02933052;
+            u_axil_ram.mem[7] = 32'h90730800;
+            u_axil_ram.mem[8] = 32'h60733042;
+            u_axil_ram.mem[9] = 32'h05933004;
+            u_axil_ram.mem[10] = 32'h44ad0640;
+            u_axil_ram.mem[11] = 32'h0001c404;
+            u_axil_ram.mem[12] = 32'h06130505;
+            u_axil_ram.mem[13] = 32'h15fd0016;
+            u_axil_ram.mem[14] = 32'ha001fde5;
+            u_axil_ram.mem[128] = 32'h34202a73;
+            u_axil_ram.mem[129] = 32'h34102af3;
+            u_axil_ram.mem[130] = 32'hc4044481;
+            u_axil_ram.mem[131] = 32'h00730c05;
+            u_axil_ram.mem[132] = 32'h00013020;
+            rvc_irq_start=32'h00000030;
+            rvc_irq_end=32'h0000003a;
+        end
+    endtask
+
+    task load_test75_rvc_fetch_fault(input bit split);
+        begin
+            rvc_prepare();
+            u_axil_ram.mem[0] = 32'h20000293;
+            u_axil_ram.mem[1] = 32'h30529073;
+            u_axil_ram.mem[2] = 32'h040002b7;
+            u_axil_ram.mem[128] = 32'h34202a73;
+            u_axil_ram.mem[129] = 32'h34102af3;
+            u_axil_ram.mem[130] = 32'h34302b73;
+            u_axil_ram.mem[131] = 32'ha0010c05;
+            u_axil_ram.mem[16383] = 32'h00930001;
+            if (split) begin
+                u_axil_ram.mem[3] = 32'hffe28293;
+                u_axil_ram.mem[4] = 32'h00028067;
+            end else begin
+                u_axil_ram.mem[3] = 32'h00028067;
+            end
+        end
+    endtask
+
+    task load_test76_rvc_displacements;
+        begin
+            $display("\n--- Loading Test 76: RV32C Displacement Limits ---");
+            rvc_prepare();
+            u_axil_ram.mem[0] = 32'h1000006f;
+            u_axil_ram.mem[64] = 32'h89062ffd;
+            u_axil_ram.mem[65] = 32'h6fd0006f;
+            u_axil_ram.mem[256] = 32'hcc7d4401;
+            u_axil_ram.mem[257] = 32'h00014e05;
+            u_axil_ram.mem[320] = 32'h2000006f;
+            u_axil_ram.mem[384] = 32'h06050001;
+            u_axil_ram.mem[385] = 32'hf0814481;
+            u_axil_ram.mem[386] = 32'h4f05ccfd;
+            u_axil_ram.mem[448] = 32'hf0814485;
+            u_axil_ram.mem[449] = 32'h06854e85;
+            u_axil_ram.mem[450] = 32'hccfd4485;
+            u_axil_ram.mem[451] = 32'h006f0705;
+            u_axil_ram.mem[452] = 32'h00012f30;
+            u_axil_ram.mem[512] = 32'h80820585;
+            u_axil_ram.mem[575] = 32'h05050001;
+            u_axil_ram.mem[576] = 32'h00018082;
+            u_axil_ram.mem[1024] = 32'h89863001;
+            u_axil_ram.mem[1025] = 32'hbfcff06f;
+            u_axil_ram.mem[1152] = 32'h4f85affd;
+            u_axil_ram.mem[1663] = 32'h07850001;
+            u_axil_ram.mem[1664] = 32'h2010006f;
+            u_axil_ram.mem[1792] = 32'ha0010805;
+            u_axil_ram.mem[2304] = 32'h0001b001;
+        end
+    endtask
+
+    task load_test77_rvc_jalr_alias;
+        begin
+            $display("\n--- Loading Test 77: JALR Aliases and Wrong-Path Store ---");
+            rvc_prepare();
+            u_axil_ram.mem[0] = 32'h60000413;
+            u_axil_ram.mem[1] = 32'h01900493;
+            u_axil_ram.mem[2] = 32'h04100093;
+            u_axil_ram.mem[3] = 32'h89069082;
+            u_axil_ram.mem[4] = 32'h05100293;
+            u_axil_ram.mem[5] = 32'hc0048282;
+            u_axil_ram.mem[6] = 32'h89864e05;
+            u_axil_ram.mem[7] = 32'h06100093;
+            u_axil_ram.mem[8] = 32'h000080e7;
+            u_axil_ram.mem[9] = 32'h006f8a06;
+            u_axil_ram.mem[10] = 32'h000104a0;
+            u_axil_ram.mem[16] = 32'h80820505;
+            u_axil_ram.mem[20] = 32'hf06f0585;
+            u_axil_ram.mem[21] = 32'h0001fc9f;
+            u_axil_ram.mem[24] = 32'h80820605;
+            u_axil_ram.mem[28] = 32'ha0014bc5;
+            u_axil_ram.mem[384] = 32'h00000037;
+        end
+    endtask
+
+    task load_test78_rvc_memory_fault(input integer kind);
+        begin
+            rvc_prepare();
+            u_axil_ram.mem[0] = 32'h20000293;
+            u_axil_ram.mem[1] = 32'h30529073;
+            u_axil_ram.mem[128] = 32'h34202a73;
+            u_axil_ram.mem[129] = 32'h34102af3;
+            u_axil_ram.mem[130] = 32'h34302b73;
+            u_axil_ram.mem[131] = 32'h8c930c05;
+            u_axil_ram.mem[132] = 32'h9073002a;
+            u_axil_ram.mem[133] = 32'h0073341c;
+            u_axil_ram.mem[134] = 32'h00013020;
+            u_axil_ram.mem[576] = 32'hdeadbeef;
+            case (kind)
+                0: begin
+                    u_axil_ram.mem[2] = 32'h00001437;
+                    u_axil_ram.mem[3] = 32'h90140413;
+                    u_axil_ram.mem[4] = 32'h457d44d5;
+                    u_axil_ram.mem[5] = 32'h40080001;
+                    u_axil_ram.mem[6] = 32'ha00145c5;
+                    rvc_fault_pc=32'h00000016;
+                end
+                1: begin
+                    u_axil_ram.mem[2] = 32'h00001437;
+                    u_axil_ram.mem[3] = 32'h90140413;
+                    u_axil_ram.mem[4] = 32'h457d44d5;
+                    u_axil_ram.mem[5] = 32'hc0040001;
+                    u_axil_ram.mem[6] = 32'ha00145c5;
+                    rvc_fault_pc=32'h00000016;
+                end
+                2: begin
+                    u_axil_ram.mem[2] = 32'h00001137;
+                    u_axil_ram.mem[3] = 32'h90110113;
+                    u_axil_ram.mem[4] = 32'h457d44d5;
+                    u_axil_ram.mem[5] = 32'h45020001;
+                    u_axil_ram.mem[6] = 32'ha00145c5;
+                    rvc_fault_pc=32'h00000016;
+                end
+                3: begin
+                    u_axil_ram.mem[2] = 32'h00001137;
+                    u_axil_ram.mem[3] = 32'h90110113;
+                    u_axil_ram.mem[4] = 32'h457d44d5;
+                    u_axil_ram.mem[5] = 32'hc0260001;
+                    u_axil_ram.mem[6] = 32'ha00145c5;
+                    rvc_fault_pc=32'h00000016;
+                end
+                4: begin
+                    u_axil_ram.mem[2] = 32'h05000437;
+                    u_axil_ram.mem[3] = 32'h457d44d5;
+                    u_axil_ram.mem[4] = 32'h40080001;
+                    u_axil_ram.mem[5] = 32'ha00145c5;
+                    rvc_fault_pc=32'h00000012;
+                end
+                5: begin
+                    u_axil_ram.mem[2] = 32'h05000437;
+                    u_axil_ram.mem[3] = 32'h457d44d5;
+                    u_axil_ram.mem[4] = 32'hc0040001;
+                    u_axil_ram.mem[5] = 32'ha00145c5;
+                    rvc_fault_pc=32'h00000012;
+                end
+                6: begin
+                    u_axil_ram.mem[2] = 32'h05000137;
+                    u_axil_ram.mem[3] = 32'h457d44d5;
+                    u_axil_ram.mem[4] = 32'h45020001;
+                    u_axil_ram.mem[5] = 32'ha00145c5;
+                    rvc_fault_pc=32'h00000012;
+                end
+                7: begin
+                    u_axil_ram.mem[2] = 32'h05000137;
+                    u_axil_ram.mem[3] = 32'h457d44d5;
+                    u_axil_ram.mem[4] = 32'hc0260001;
+                    u_axil_ram.mem[5] = 32'ha00145c5;
+                    rvc_fault_pc=32'h00000012;
+                end
+            endcase
         end
     endtask
 

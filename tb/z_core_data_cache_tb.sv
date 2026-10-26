@@ -121,6 +121,8 @@ module z_core_data_cache_tb;
         .strb                    (strb),
         .refill_complete         (refill_complete),
         .pipeline_enable         (pipeline_enable),
+        .write_buffer_forward    (1'b0),
+        .write_buffer_full       (1'b0),
         .addr                    (addr),
         .data_in                 (data_in),
         .data_out                (data_out),
@@ -1093,6 +1095,7 @@ module z_core_data_cache_tb;
             $display("          *** FAILURES DETECTED ***");
         $display("============================================================");
 
+        if (fail_count != 0) $fatal(1, "Data cache regression failed: %0d failures", fail_count);
         $finish;
     end
 

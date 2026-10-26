@@ -24,7 +24,7 @@ SOFTWARE.
 
 // ****************************************************
 //                 Z-Core Control Unit
-//     5-Stage Pipelined RISC-V RV32IMAZicsr Processor
+//     5-Stage Pipelined RISC-V RV32IMACZicsr Processor
 // ****************************************************
 
 module z_core_control_u #(
@@ -146,10 +146,9 @@ localparam PC_INIT = 32'd0;
 
 
 reg [31:0] PC;
-reg        pc_q_valid;
-
 reg fetch_wait;
-reg [31:0] fetch_pc;  // PC of the cache fill in progress
+reg fetch_discard;   // Drain an abandoned AXI fetch before reusing the bus.
+reg [31:0] fetch_pc; // Aligned word address of the demand fill in progress
 reg mem_op_pending;
 reg mem_op_is_uncached_r;
 reg mem_op_is_write_buffer_r;
@@ -163,6 +162,9 @@ reg [ADDR_WIDTH-1:0] write_buffer_addr_r;
 // --- IF/ID Pipeline Register ---
 reg [31:0] if_id_pc;
 reg [31:0] if_id_ir;
+reg        if_id_compressed;
+reg        if_id_fetch_fault;
+reg [31:0] if_id_fault_addr;
 reg        if_id_valid;
 reg        if_id_branch_taken_pred;
 reg [31:0] if_id_branch_target_pred;
@@ -170,6 +172,8 @@ reg [4:0]  if_id_ghr_snapshot;
 
 // --- ID/EX Pipeline Register ---
 reg [31:0] id_ex_pc;
+reg        id_ex_compressed;
+reg [31:0] id_ex_fault_addr;
 reg [31:0] id_ex_rs1_data;
 reg [31:0] id_ex_rs2_data;
 reg [31:0] id_ex_imm;
@@ -261,7 +265,10 @@ wire instr_cache_valid;
 wire instr_cache_cache_hit;
 wire instr_cache_cache_miss;
 
-wire cache_hit_q  = pc_q_valid && instr_cache_cache_hit;
+wire fetch_valid, fetch_compressed, fetch_access_fault, fetch_demand_miss;
+wire [31:0] fetch_raw_inst, fetch_fault_addr, fetch_demand_addr;
+wire fetch_fill_valid = fetch_wait && mem_ready && !fetch_discard && !flush;
+wire cache_hit_q = fetch_valid && !fetch_fill_valid && !fetch_access_fault;
 
 z_core_instr_cache#(
     .DATA_WIDTH(DATA_WIDTH),
@@ -442,9 +449,16 @@ wire [2:0]  dec_funct3;
 wire [6:0]  dec_funct7;
 wire [11:0] dec_csr_addr;
 wire [4:0]  dec_csr_zimm;
+wire [31:0] decompressed_inst;
+wire compressed_illegal;
+wire [31:0] dec_inst = if_id_compressed ? decompressed_inst : if_id_ir;
+
+z_core_decompressor decompressor (
+    .inst(if_id_ir[15:0]), .expanded(decompressed_inst), .illegal(compressed_illegal)
+);
 
 z_core_decoder decoder (
-    .inst(if_id_ir),
+    .inst(dec_inst),
     .op(dec_op),
     .rs1(dec_rs1),
     .rs2(dec_rs2),
@@ -495,17 +509,16 @@ wire dec_is_div    = (dec_op == R_INST) & (dec_alu_op >= 5'd20) & (dec_alu_op <=
 
 // Zicsr / System instruction detection
 wire dec_is_csr    = (dec_op == SYSTEM_INST) && (dec_funct3 != 3'b000);
-wire dec_is_mret   = (dec_op == SYSTEM_INST) && (dec_funct3 == 3'b000) && (if_id_ir[31:20] == 12'h302);
+wire dec_is_mret   = (dec_op == SYSTEM_INST) && (dec_funct3 == 3'b000) && (dec_inst[31:20] == 12'h302);
 
-// Illegal: opcode doesn't match any known type (0x00000000 is treated as NOP)
 wire dec_is_fence  = (dec_op == FENCE_INST);
 wire dec_opcode_valid = dec_is_load | dec_is_store | dec_is_branch |
                         dec_is_jal | dec_is_jalr | dec_is_lui | dec_is_auipc |
                         dec_is_r_type | dec_is_i_alu | dec_is_csr |
                         dec_is_mret | dec_is_ecall | dec_is_ebreak | dec_is_fence;
-wire dec_is_illegal = if_id_valid && !dec_opcode_valid && (if_id_ir != 32'h0);
+wire dec_is_illegal = if_id_valid && (!dec_opcode_valid || (if_id_compressed && compressed_illegal));
 
-wire dec_is_iaf = if_id_valid && pma_fetch_dec_access_fault;
+wire dec_is_iaf = if_id_valid && (pma_fetch_dec_access_fault || if_id_fetch_fault);
 
 wire dec_reg_write = dec_is_r_type | dec_is_i_alu | dec_is_load | 
                      dec_is_jal | dec_is_jalr | dec_is_lui | dec_is_auipc |
@@ -677,16 +690,16 @@ wire load_use_hazard = id_ex_valid && (id_ex_is_load || id_ex_is_sc || id_ex_is_
 wire mem_stall = mem_op_pending && !mem_op_is_write_buffer_r && !mem_ready;
 
 // System Instruction Detection
-assign dec_is_ecall  = (dec_op == SYSTEM_INST) && (dec_funct3 == 3'b000) && (if_id_ir[31:20] == 12'h000);
-assign dec_is_ebreak = (dec_op == SYSTEM_INST) && (dec_funct3 == 3'b000) && (if_id_ir[31:20] == 12'h001);
+assign dec_is_ecall  = (dec_op == SYSTEM_INST) && (dec_funct3 == 3'b000) && (dec_inst[31:20] == 12'h000);
+assign dec_is_ebreak = (dec_op == SYSTEM_INST) && (dec_funct3 == 3'b000) && (dec_inst[31:20] == 12'h001);
 
 // ##################################################
 //       MISALIGNMENT EXCEPTION DETECTION
 // ##################################################
 
-// Misaligned instruction fetch (cause 0): branch/jump to non-4B-aligned target (no C extension)
-wire misalign_branch = id_ex_valid && id_ex_is_branch && alu_branch && (branch_target[1:0] != 2'b00);
-wire misalign_jump   = id_ex_valid && (id_ex_is_jal || id_ex_is_jalr) && (jump_target[1:0] != 2'b00);
+// IALIGN=16; JALR clears bit 0.
+wire misalign_branch = id_ex_valid && id_ex_is_branch && alu_branch && branch_target[0];
+wire misalign_jump   = id_ex_valid && (id_ex_is_jal || id_ex_is_jalr) && jump_target[0];
 
 // Misaligned load (cause 4): LH/LHU at odd addr, LW at non-4B-aligned addr
 wire misalign_load = id_ex_valid && id_ex_is_load &&
@@ -763,19 +776,10 @@ assign write_pulse        = perf_mem_access_first && ex_mem_is_store;
 assign mem_uncached_pulse = perf_mem_access_first && data_uncacheable_mem;
 
 
-assign inst_fetch_pulse = fetch_wait && mem_ready && !flush;
+assign inst_fetch_pulse = fetch_fill_valid;
 
-reg instr_cache_cache_hit_r;
-
-always @(posedge clk) begin
-    if(~rstn) begin
-        instr_cache_cache_hit_r <= 1'b0;
-    end else begin
-        instr_cache_cache_hit_r <= instr_cache_cache_hit;
-    end
-end
-
-wire inst_cache_hit_pulse = instr_cache_cache_hit && ~instr_cache_cache_hit_r;
+// Count deliveries, excluding lookahead probes.
+wire inst_cache_hit_pulse = consume_inst && cache_hit_q && !flush;
 
 z_core_csr_file #(
     .DATA_WIDTH(DATA_WIDTH)
@@ -981,7 +985,7 @@ wire inst_fetch_can_issue = !mem_busy && !mem_op_pending && !mem_ready
 assign inst_cache_miss_pulse = !flush
                             && !fetch_wait
                             && !stall
-                            && cache_miss_q
+                            && fetch_demand_miss
                             && inst_fetch_can_issue;
 
 
@@ -1024,100 +1028,70 @@ wire [31:0] flush_target = trap_enter_r  ? csr_mtvec :
                            mret_in_ex    ? csr_mepc :
                            is_jump       ? jump_target :
                            branch_taken  ? branch_target :
-                                           (id_ex_pc + 4);
+                                           (id_ex_pc + (id_ex_compressed ? 32'd2 : 32'd4));
 
-assign cache_miss_q = pc_q_valid && instr_cache_cache_miss;
-
-
-wire [31:0] next_target = branch_taken_pred ? branch_target_pred : (PC + 32'd4);
-
-// Direct delivery: AXI fill done and pipeline is ready to accept.
-wire deliver_direct     = fetch_wait && mem_ready && !stall && !flush;
-
-wire deliver_from_cache = cache_hit_q && !stall && !fetch_wait && !flush;
-assign consume_inst     = deliver_direct || deliver_from_cache;
-
-assign instr_cache_wen     = fetch_wait && mem_ready && !flush && pma_fetch_pc_cacheable;
+assign cache_miss_q = fetch_demand_miss;
+wire [31:0] next_target = branch_taken_pred ? branch_target_pred :
+                         PC + (fetch_compressed ? 32'd2 : 32'd4);
+wire deliver_direct = fetch_valid && fetch_fill_valid && !stall && !flush;
+wire deliver_from_cache = fetch_valid && !fetch_fill_valid && !stall && !flush;
+assign consume_inst = deliver_direct || deliver_from_cache;
+assign instr_cache_wen = fetch_fill_valid && pma_fetch_pc_cacheable;
 assign instr_cache_data_in = mem_rdata;
 
-// Next address presented at the cache.
-//   Priority: flush > deliver_direct (pre-fetch next_target during the fill)
-//           > fetch_wait (hold at fetch_pc) > stall (hold) > consume (advance)
-//           > default (hold)
-assign instr_cache_address =
-    flush          ? flush_target :
-    deliver_direct ? next_target  :
-    fetch_wait     ? fetch_pc     :
-    stall          ? PC           :
-    consume_inst   ? next_target  :
-                     PC;
+z_core_fetch_buffer fetch_buffer (
+    .clk(clk), .rstn(rstn), .pc(PC), .consume(consume_inst),
+    .next_pc(next_target), .flush(flush), .flush_pc(flush_target),
+    .cache_addr(instr_cache_address), .cache_addr_d(instr_cache_address_d),
+    .cache_data(instr_cache_data_out), .cache_hit(instr_cache_cache_hit),
+    .fill_valid(fetch_fill_valid), .fill_addr(fetch_pc), .fill_data(mem_rdata),
+    .valid(fetch_valid), .raw_inst(fetch_raw_inst), .compressed(fetch_compressed),
+    .access_fault(fetch_access_fault), .fault_addr(fetch_fault_addr),
+    .demand_miss(fetch_demand_miss), .demand_addr(fetch_demand_addr)
+);
 
 always @(posedge clk) begin
-    if (~rstn) begin
-        PC                       <= PC_INIT;
-        pc_q_valid               <= 1'b0;
-        fetch_wait               <= 1'b0;
-        fetch_pc                 <= PC_INIT;
-        if_id_ir                 <= 32'h00000013;  // NOP
-        if_id_pc                 <= 32'b0;
-        if_id_valid              <= 1'b0;
-        if_id_branch_taken_pred  <= 1'b0;
-        if_id_branch_target_pred <= 32'b0;
-        if_id_ghr_snapshot       <= 5'b0;
+    if (!rstn) begin
+        PC <= PC_INIT;
+        fetch_wait <= 1'b0;
+        fetch_discard <= 1'b0;
+        fetch_pc <= PC_INIT;
+        if_id_ir <= 32'h00000013;
+        if_id_pc <= 0;
+        if_id_valid <= 0;
+        if_id_compressed <= 0;
+        if_id_fetch_fault <= 0;
+        if_id_fault_addr <= 0;
+        if_id_branch_taken_pred <= 0;
+        if_id_branch_target_pred <= 0;
+        if_id_ghr_snapshot <= 0;
     end else begin
-        // Invalidate consumed IF/ID
-        if (!stall && if_id_valid && !consume_inst)
-            if_id_valid <= 1'b0;
+        if (fetch_wait && mem_ready) begin
+            fetch_wait <= 0;
+            fetch_discard <= 0;
+        end else if (inst_cache_miss_pulse) begin
+            fetch_wait <= 1;
+            fetch_discard <= 0;
+            fetch_pc <= fetch_demand_addr;
+        end
 
+        if (!stall) if_id_valid <= 0;
         if (flush) begin
-            PC          <= flush_target;
-            pc_q_valid  <= 1'b1;
-            fetch_wait  <= 1'b0;
-            if_id_valid <= 1'b0;          // 1-cycle bubble (sync-cache penalty)
-        end else if (fetch_wait) begin
-            if (mem_ready) begin
-                // AXI fill done.
-                fetch_wait       <= 1'b0;
-                if (!stall) begin
-                    if_id_ir                 <= mem_rdata;
-                    if_id_pc                 <= fetch_pc;
-                    if_id_valid              <= 1'b1;
-                    if_id_branch_taken_pred  <= branch_taken_pred;
-                    if_id_branch_target_pred <= branch_target_pred;
-                    if_id_ghr_snapshot       <= ghr_out;
-                    PC                       <= next_target;
-                    pc_q_valid               <= 1'b1;
-                end else begin
-                    PC         <= fetch_pc;
-                    pc_q_valid <= 1'b1;
-                end
-            end else begin
-                // Still waiting for AXI, hold at fetch_pc.
-                PC         <= fetch_pc;
-                pc_q_valid <= 1'b0;
-            end
-        end else if (stall) begin
-            // Pipeline stall -> No delays when resumed
-        end else if (cache_hit_q) begin
-            // Hit
-            if_id_ir                 <= instr_cache_data_out;
-            if_id_pc                 <= PC;
-            if_id_valid              <= 1'b1;
-            if_id_branch_taken_pred  <= branch_taken_pred;
+            PC <= flush_target;
+            if_id_valid <= 0;
+            // Drain abandoned AXI reads before reusing the bus.
+            if (fetch_wait && !mem_ready) fetch_discard <= 1;
+        end else if (consume_inst) begin
+            if_id_ir <= fetch_raw_inst;
+            if_id_pc <= PC;
+            if_id_valid <= 1;
+            if_id_compressed <= fetch_compressed;
+            if_id_fetch_fault <= fetch_access_fault;
+            if_id_fault_addr <= fetch_fault_addr;
+            if_id_branch_taken_pred <= branch_taken_pred;
             if_id_branch_target_pred <= branch_target_pred;
-            if_id_ghr_snapshot       <= ghr_out;
-            PC                       <= next_target;
-            pc_q_valid               <= 1'b1;
-        end else if (cache_miss_q) begin
-            // Miss
-            if (inst_fetch_can_issue) begin
-                fetch_wait            <= 1'b1;
-                fetch_pc              <= PC;
-                pc_q_valid            <= 1'b0;
-            end
-        end else begin
-            // addr_rd this cycle = PC, so next cycle the cache will have a valid instr
-            pc_q_valid <= 1'b1;
+            if_id_ghr_snapshot <= ghr_out;
+            PC <= next_target;
         end
     end
 end
@@ -1141,6 +1115,8 @@ always @(posedge clk) begin
     if (~rstn) begin
         id_ex_valid <= 1'b0;
         id_ex_pc <= 32'b0;
+        id_ex_compressed <= 0;
+        id_ex_fault_addr <= 0;
         id_ex_rs1_data <= 32'b0;
         id_ex_rs2_data <= 32'b0;
         id_ex_imm <= 32'b0;
@@ -1204,6 +1180,8 @@ always @(posedge clk) begin
         id_ex_is_iaf <= 1'b0;
     end else if (!stall && if_id_valid) begin
         id_ex_pc <= if_id_pc;
+        id_ex_compressed <= if_id_compressed;
+        id_ex_fault_addr <= if_id_fault_addr;
         id_ex_rs1_data <= dec_fwd_rs1;
         id_ex_rs2_data <= dec_fwd_rs2;
         id_ex_imm <= dec_imm;
@@ -1253,7 +1231,7 @@ end
 assign ex_result = id_ex_is_csr   ? csr_read_data :    // CSR read (old value -> rd)
                         id_ex_is_lui   ? id_ex_imm :
                         id_ex_is_auipc ? (id_ex_pc + id_ex_imm) :
-                        (id_ex_is_jal || id_ex_is_jalr) ? (id_ex_pc + 4) :
+                        (id_ex_is_jal || id_ex_is_jalr) ? (id_ex_pc + (id_ex_compressed ? 32'd2 : 32'd4)) :
                         id_ex_is_div ? div_final_result :
                         alu_out;
 
@@ -1521,7 +1499,7 @@ always @(posedge clk) begin
                 trap_enter_r  <= 1'b1;
                 trap_mepc_r   <= id_ex_pc;
                 trap_mcause_r <= {1'b0, 31'd1};   // Instruction access fault (PMA)
-                trap_mtval_r  <= id_ex_pc;
+                trap_mtval_r  <= id_ex_fault_addr;
             end else if (id_ex_is_illegal) begin
                 trap_enter_r  <= 1'b1;
                 trap_mepc_r   <= id_ex_pc;

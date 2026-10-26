@@ -205,11 +205,11 @@ module z_core_csr_file #(
     };
 
     // --- misa (Machine ISA) ---
-    // RV32IMA + Zicsr: MXL=1 (32-bit), Extensions: A(bit 0) + I(bit 8) + M(bit 12)
+    // RV32IMAC + Zicsr: MXL=1 (32-bit), Extensions: A, C, I, M
     wire [DATA_WIDTH-1:0] misa_val = {
         2'b01,                  // MXL = 1 (XLEN=32)
         4'b0,                   // Bits 29:26 = 0
-        26'b00_0000_0000_0001_0001_0000_0001  // A(bit 0) + I(bit 8) + M(bit 12)
+        26'b00_0000_0000_0001_0001_0000_0101  // A(0) + C(2) + I(8) + M(12)
     };
 
     // --- mie (Machine Interrupt Enable) ---
@@ -429,7 +429,7 @@ module z_core_csr_file #(
             //   MIE     <- 0 (disable interrupts)
             //   MPP     <- M (hardwired, no change needed)
             if (trap_enter) begin
-                mepc_r         <= trap_mepc & 32'hFFFFFFFC; // Enforce alignment
+                mepc_r         <= trap_mepc & 32'hFFFFFFFE; // IALIGN=16
                 mcause_r       <= trap_mcause;
                 mtval_r        <= trap_mtval;
                 mstatus_mpie_r <= mstatus_mie_r;
@@ -466,7 +466,7 @@ module z_core_csr_file #(
                         mscratch_r <= csr_write_data;
                     end
                     ADDR_MEPC: begin
-                        mepc_r <= csr_write_data & 32'hFFFFFFFC; // Enforce alignment
+                        mepc_r <= csr_write_data & 32'hFFFFFFFE; // IALIGN=16
                     end
                     ADDR_MCAUSE: begin
                         mcause_r <= csr_write_data;

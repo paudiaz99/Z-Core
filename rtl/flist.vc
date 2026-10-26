@@ -1,3 +1,5 @@
+z_core_decompressor.v
+z_core_fetch_buffer.v
 z_core_decoder.v
 z_core_reg_file.v
 z_core_alu_ctrl.v

@@ -11,11 +11,11 @@
 
 <div align="center">
 
-**A lightweight RISC-V RV32IMZicsr processor**
+**A lightweight RISC-V RV32IMACZicsr processor**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Verilog](https://img.shields.io/badge/HDL-Verilog-blue.svg)](https://en.wikipedia.org/wiki/Verilog)
-![RISC-V](https://img.shields.io/badge/RISC--V-RV32IMZicsr-green?logo=riscv)
+![RISC-V](https://img.shields.io/badge/RISC--V-RV32IMACZicsr-green?logo=riscv)
 [![Compliance](https://img.shields.io/badge/RISCOF-RV32IMZicsr%20Passed-brightgreen.svg)](https://github.com/riscv-software-src/riscof)
 
 </div>
@@ -25,7 +25,7 @@
 ## Features
 
 - **5-Stage Pipeline** - Classic RISC-V 5-stage pipeline implementation
-- **RV32IM+Zicsr Implementation** - Base integer ISA + Multiplication/Division + CSR access
+- **RV32IMAC+Zicsr Implementation** - Integer, multiply/divide, atomic, compressed, and CSR instructions
 - **M-Mode Trap Handling** - Exceptions (ECALL, EBREAK, Illegal) and Interrupts (Timer, External, Software)
 
 - **AXI4-Lite Interface** - Industry-standard memory bus protocol
@@ -170,6 +170,10 @@ make -f ../tb/Makefile run SIM=dsim
 cd sim
 make -f ../tb/Makefile run SIM=dsim debug=1
 ```
+
+### Compressed ISA regression
+
+From `sim/`, run `make -f ../tb/Makefile regression-rvc SIM=iverilog`. RV32C RISCOF testing is pending.
 
 ### Expected Output
 
@@ -342,14 +346,13 @@ Detailed documentation is available in the `doc/` directory:
 - [x] **Hybrid GShare branch predictor (Similar to Tournament)**
 - [x] **Write Buffer**
 - [x] **RISC-V A extension (atomic instructions)**
+- [x] **RISC-V C extension (compressed instructions; testbench verified)**
 - [x] **Boot Linux on Z-Core**
 - [ ] Return Address Stack
 - [ ] Write coalescing in the write buffer
-- [ ] RISC-V C extension (compressed instructions)
 - [ ] Migration from AXI4-Lite to AXI4 bus
 - [ ] Non-blocking data cache
 - [ ] Simple stride prefetcher
-- [ ] RISC-V C extension (compressed instructions)
 - [ ] RISC-V V extension (vector instructions)
 - [ ] Dual Issue superscalar
 - [ ] Tightly coupled MMU for AI acceleration

@@ -35,6 +35,8 @@ SOFTWARE.
 `include "rtl/arbiter.v"
 `include "rtl/axil_master.v"
 `include "rtl/z_core_instr_cache.v"
+`include "rtl/z_core_fetch_buffer.v"
+`include "rtl/z_core_decompressor.v"
 `include "rtl/z_core_decoder.v"
 `include "rtl/z_core_alu_ctrl.v"
 `include "rtl/z_core_reg_file.v"

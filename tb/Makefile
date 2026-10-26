@@ -12,13 +12,17 @@ TB_FILES_ALL := axil_gpio_tb.v \
 								z_core_control_u_tb.sv \
 								z_core_trap_tb.sv \
 								z_core_decoder_tb.v \
+								z_core_decompressor_tb.sv \
+								z_core_fetch_buffer_tb.sv \
+								z_core_compressed_tb.sv \
+								z_core_branch_pred_tb.sv \
 								z_core_div_unit_tb.v \
 								z_core_reg_file_tb.v \
 								z_core_riscof_tb.sv \
 								z_core_data_cache_tb.sv
 
 # Goals
-.PHONY: compile run clean-all clean-questa clean-dsim clean-waves clean-logs lint
+.PHONY: compile run regression-rvc clean-all clean-questa clean-dsim clean-waves clean-logs lint
 .DEFAULT_GOAL 		:= help
 
 ###############################################################################
@@ -48,6 +52,7 @@ help:
 	@echo "	compile           : Compile the testbench"
 	@echo "	run               : Run simulation for a given test"
 	@echo "	all               : Compile and execute all available tests"
+	@echo "	regression-rvc    : Run compressed ISA and affected core/cache regressions"
 	@echo "	clean-all         : Clean all generated files (logs, waves, work dirs)"
 	@echo
 	@echo "Options:"
@@ -71,7 +76,7 @@ ifeq ($(SIM),questa)
     RUN_OPTS := -batch -do "$(FSDB_RUN) run -a; quit -f"
   endif
 
-COMPILE_OPTS := -lint=full $(DFLAGS) -timescale 1ns/1ns
+COMPILE_OPTS := -lint=full $(DFLAGS) +incdir+../tb -timescale 1ns/1ns
 
 COMPILE_CMD := vlog \
                $(COMPILE_OPTS) \
@@ -103,7 +108,7 @@ ifeq ($(SIM),dsim)
     DEBUG_RUN_OPTS := +acc -waves $(TB_TOP).vcd
   endif
 
-COMPILE_OPTS := -timescale 1ns/1ns $(DFLAGS) -genimage image
+COMPILE_OPTS := -timescale 1ns/1ns $(DFLAGS) +incdir+../tb -genimage image
 
 COMPILE_CMD := dsim \
                $(DEBUG_OPT) \
@@ -127,6 +132,8 @@ ifeq ($(SIM),iverilog)
 COMPILE_CMD := iverilog \
 								-g2012 \
 								-I../rtl \
+								-I../tb \
+								-s $(TB_TOP) \
 								$(subst +define+,-D,$(DFLAGS)) \
 								-o $(TB_TOP).vvp \
 								$(RTL_FILES) \
@@ -193,3 +200,12 @@ clean-waves:
 
 clean-logs:
 	rm -rf logs
+
+RVC_TBS := z_core_decompressor_tb.sv z_core_fetch_buffer_tb.sv \
+           z_core_compressed_tb.sv z_core_branch_pred_tb.sv \
+           z_core_control_u_tb.sv z_core_trap_tb.sv \
+           z_core_instr_cache_tb.sv z_core_write_buffer_tb.sv
+regression-rvc:
+	@for test in $(RVC_TBS); do \
+		$(MAKE) -f ../tb/Makefile run SIM=$(SIM) TB_FILE=$$test || exit $$?; \
+	done

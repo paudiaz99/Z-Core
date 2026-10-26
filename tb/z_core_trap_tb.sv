@@ -747,6 +747,7 @@ module z_core_trap_tb;
         end else begin
             $display("[FAIL] z_core_trap_tb found %0d failures.", fail_count);
         end
+        if (fail_count != 0) $fatal(1, "Trap regression failed: %0d failures", fail_count);
         $finish;
     end
 
