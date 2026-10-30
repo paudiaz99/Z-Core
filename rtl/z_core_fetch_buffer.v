@@ -95,10 +95,26 @@ module z_core_fetch_buffer (
 
     // Check both halves before requesting memory.
     wire start_fault, end_fault;
-    z_core_pma start_pma (.addr(pc), .access_type(2'b00), .access_fault(start_fault),
-        .cacheable(), .readable(), .writable(), .executable(), .is_io());
-    z_core_pma end_pma (.addr(pc + 32'd2), .access_type(2'b00), .access_fault(end_fault),
-        .cacheable(), .readable(), .writable(), .executable(), .is_io());
+    z_core_pma start_pma (
+        .addr(pc), 
+        .access_type(2'b00), 
+        .access_fault(start_fault),
+        .cacheable(), 
+        .readable(), 
+        .writable(), 
+        .executable(), 
+        .is_io()
+    );
+    z_core_pma end_pma (
+        .addr(pc + 32'd2), 
+        .access_type(2'b00), 
+        .access_fault(end_fault),
+        .cacheable(), 
+        .readable(), 
+        .writable(), 
+        .executable(), 
+        .is_io()
+    );
     assign access_fault = start_fault || (current_valid && !compressed && end_fault);
     assign fault_addr = start_fault ? pc : pc + 32'd2;
     assign valid = access_fault || (current_valid && (!needs_following || following_valid));
