@@ -47,19 +47,16 @@ localparam STRONG_TAKEN = 3, WEAK_TAKEN = 2, WEAK_NOT_TAKEN = 1, STRONG_NOT_TAKE
 localparam STRONG_GLOBAL_HISTORY = 3, WEAK_GLOBAL_HISTORY = 2, WEAK_LOCAL = 1, STRONG_LOCAL = 0;
 localparam BRANCH_TARGET_BUFF_ADDR_WIDTH = $clog2(TABLE_DEPTH);
 localparam BRANCH_TABLE_TAG_WIDTH = ADDR_WIDTH - 1 - BRANCH_TARGET_BUFF_ADDR_WIDTH;
-integer j,i;
+integer i_btb, i_pht, i_ghr;
 
 wire is_branch_or_jump = is_branch || is_jump;
 
-reg [1:0] next_state_local;
-reg [1:0] next_state_torunament;
-
 reg [GLOBAL_HISTORY_DEPTH-1:0] global_history_shift_reg;
-reg [1:0] torunament_branch_state [TABLE_DEPTH-1:0];
+reg [1:0] tournament_state [TABLE_DEPTH-1:0];
 
-reg [ADDR_WIDTH-1:0] branch_target_buffer [TABLE_DEPTH-1:0]; // Contains target address.
+reg [ADDR_WIDTH-1:0] branch_target_buffer [TABLE_DEPTH-1:0];
 reg [BRANCH_TABLE_TAG_WIDTH-1:0] branch_table_tag [TABLE_DEPTH-1:0];
-reg [1:0] branch_history_table [TABLE_DEPTH-1:0]; // Contains predicted branch bits (current_state)
+reg [1:0] branch_history_table [TABLE_DEPTH-1:0];
 reg branch_table_valid [TABLE_DEPTH-1:0];
 reg branch_table_is_jump [TABLE_DEPTH-1:0];
 
@@ -69,37 +66,72 @@ wire [BRANCH_TARGET_BUFF_ADDR_WIDTH-1:0] addr_wr_pc = inst_addr_wr[BRANCH_TARGET
 wire [BRANCH_TABLE_TAG_WIDTH-1:0] tag_rd = inst_addr_rd[ADDR_WIDTH-1:ADDR_WIDTH-BRANCH_TABLE_TAG_WIDTH];
 wire [BRANCH_TARGET_BUFF_ADDR_WIDTH-1:0] addr_rd_pc = inst_addr_rd[BRANCH_TARGET_BUFF_ADDR_WIDTH:1];
 
-wire [BRANCH_TARGET_BUFF_ADDR_WIDTH-1:0] addr_rd = torunament_branch_state[addr_rd_pc][1] ? addr_rd_pc ^ global_history_shift_reg : addr_rd_pc;
-wire [BRANCH_TARGET_BUFF_ADDR_WIDTH-1:0] addr_wr = torunament_branch_state[addr_wr_pc][1] ? addr_wr_pc ^ ghr_snapshot : addr_wr_pc;
+wire [BRANCH_TARGET_BUFF_ADDR_WIDTH-1:0] addr_local_wr  = addr_wr_pc;
+wire [BRANCH_TARGET_BUFF_ADDR_WIDTH-1:0] addr_global_wr = addr_wr_pc ^ ghr_snapshot;
+wire [BRANCH_TARGET_BUFF_ADDR_WIDTH-1:0] addr_rd = tournament_state[addr_rd_pc][1]
+                                                ? (addr_rd_pc ^ global_history_shift_reg)
+                                                : addr_rd_pc;
 
-always @* begin
-    case (branch_history_table[addr_wr])
-        STRONG_TAKEN:       next_state_local = branch_taken ? STRONG_TAKEN : WEAK_TAKEN;
-        WEAK_TAKEN:         next_state_local = branch_taken ? STRONG_TAKEN : WEAK_NOT_TAKEN;
-        WEAK_NOT_TAKEN:     next_state_local = branch_taken ? WEAK_TAKEN : STRONG_NOT_TAKEN;
-        STRONG_NOT_TAKEN:   next_state_local = branch_taken ? WEAK_NOT_TAKEN : STRONG_NOT_TAKEN;
-    endcase;
-end
+wire local_pred  = branch_history_table[addr_local_wr][1];
+wire global_pred = branch_history_table[addr_global_wr][1];
+wire local_ok    = (local_pred  == branch_taken);
+wire global_ok   = (global_pred == branch_taken);
 
-always @* begin
-    case (torunament_branch_state[addr_wr_pc])
-        STRONG_GLOBAL_HISTORY:       next_state_torunament = branch_taken ? STRONG_GLOBAL_HISTORY : WEAK_GLOBAL_HISTORY;
-        WEAK_GLOBAL_HISTORY:         next_state_torunament = branch_taken ? STRONG_GLOBAL_HISTORY : WEAK_LOCAL;
-        WEAK_LOCAL:                  next_state_torunament = branch_taken ? WEAK_GLOBAL_HISTORY : STRONG_LOCAL;
-        STRONG_LOCAL:                next_state_torunament = branch_taken ? WEAK_LOCAL : STRONG_LOCAL;
-    endcase
-end
+function [1:0] pht_next;
+    input [1:0] state;
+    input taken;
+    begin
+        case (state)
+            STRONG_TAKEN:     pht_next = taken ? STRONG_TAKEN     : WEAK_TAKEN;
+            WEAK_TAKEN:       pht_next = taken ? STRONG_TAKEN     : WEAK_NOT_TAKEN;
+            WEAK_NOT_TAKEN:   pht_next = taken ? WEAK_TAKEN       : STRONG_NOT_TAKEN;
+            STRONG_NOT_TAKEN: pht_next = taken ? WEAK_NOT_TAKEN   : STRONG_NOT_TAKEN;
+            default:          pht_next = WEAK_NOT_TAKEN;
+        endcase
+    end
+endfunction
 
+function [1:0] tournament_next;
+    input [1:0] state;
+    input pred_local_ok;
+    input pred_global_ok;
+    begin
+        tournament_next = state;
+        if (pred_local_ok != pred_global_ok) begin
+            if (pred_global_ok) begin
+                case (state)
+                    STRONG_LOCAL:          tournament_next = WEAK_LOCAL;
+                    WEAK_LOCAL:            tournament_next = WEAK_GLOBAL_HISTORY;
+                    WEAK_GLOBAL_HISTORY:   tournament_next = STRONG_GLOBAL_HISTORY;
+                    STRONG_GLOBAL_HISTORY: tournament_next = STRONG_GLOBAL_HISTORY;
+                    default:               tournament_next = state;
+                endcase
+            end else begin
+                case (state)
+                    STRONG_GLOBAL_HISTORY: tournament_next = WEAK_GLOBAL_HISTORY;
+                    WEAK_GLOBAL_HISTORY:   tournament_next = WEAK_LOCAL;
+                    WEAK_LOCAL:            tournament_next = STRONG_LOCAL;
+                    STRONG_LOCAL:          tournament_next = STRONG_LOCAL;
+                    default:               tournament_next = state;
+                endcase
+            end
+        end
+    end
+endfunction
+
+wire [1:0] next_state_local      = pht_next(branch_history_table[addr_local_wr], branch_taken);
+wire [1:0] next_state_global     = pht_next(branch_history_table[addr_global_wr], branch_taken);
+wire [1:0] next_state_tournament = tournament_next(tournament_state[addr_wr_pc], local_ok, global_ok);
 
 always @(posedge clk) begin
-    if(~rstn) begin
-        for (j=0; j < TABLE_DEPTH; j=j+1) begin
-            branch_target_buffer[j] <= {ADDR_WIDTH{1'b0}};
-            branch_table_tag[j]     <= {BRANCH_TABLE_TAG_WIDTH{1'b0}};
-            branch_table_valid[j]   <= 1'b0;
-            branch_table_is_jump[j] <= 1'b0;
+    if (~rstn) begin
+        for (i_btb = 0; i_btb < TABLE_DEPTH; i_btb = i_btb + 1) begin
+            branch_target_buffer[i_btb] <= {ADDR_WIDTH{1'b0}};
+            branch_table_tag[i_btb]     <= {BRANCH_TABLE_TAG_WIDTH{1'b0}};
+            branch_table_valid[i_btb]   <= 1'b0;
+            branch_table_is_jump[i_btb] <= 1'b0;
         end
-    end else if(is_branch_or_jump) begin
+    end else if (is_branch_or_jump) begin
         branch_target_buffer[addr_wr_pc] <= branch_target_wr;
         branch_table_tag[addr_wr_pc]     <= tag_wr;
         branch_table_valid[addr_wr_pc]   <= 1'b1;
@@ -108,19 +140,20 @@ always @(posedge clk) begin
 end
 
 always @(posedge clk) begin
-    if(~rstn) begin
+    if (~rstn) begin
         global_history_shift_reg <= {GLOBAL_HISTORY_DEPTH{1'b0}};
-        for (j=0; j < TABLE_DEPTH; j=j+1) begin
-            branch_history_table[j] <= 2'b01; // Start at Weak Not Taken
-            torunament_branch_state[j] <= 2'b01; // Start Weak Local
+        for (i_pht = 0; i_pht < TABLE_DEPTH; i_pht = i_pht + 1) begin
+            branch_history_table[i_pht] <= 2'b01;
+            tournament_state[i_pht]     <= 2'b01;
         end
-    end else if(is_branch) begin
-        global_history_shift_reg[0] <= branch_taken;
-        torunament_branch_state[addr_wr_pc] <= next_state_torunament;
-        branch_history_table[addr_wr]    <= next_state_local;
-        for (i = 1; i < GLOBAL_HISTORY_DEPTH ;i=i+1 ) begin
-            global_history_shift_reg[i] <= global_history_shift_reg[i-1]; // Only branches are considered for global history.
-        end
+    end else if (is_branch) begin
+        global_history_shift_reg[0]          <= branch_taken;
+        tournament_state[addr_wr_pc]         <= next_state_tournament;
+        branch_history_table[addr_local_wr]  <= next_state_local;
+        if (addr_global_wr != addr_local_wr)
+            branch_history_table[addr_global_wr] <= next_state_global;
+        for (i_ghr = 1; i_ghr < GLOBAL_HISTORY_DEPTH; i_ghr = i_ghr + 1)
+            global_history_shift_reg[i_ghr] <= global_history_shift_reg[i_ghr-1];
     end
 end
 

@@ -9,6 +9,7 @@ TB_FILES_ALL := axil_gpio_tb.v \
 								tb_mult_unit.v \
 								z_core_alu_ctrl_tb.v \
 								z_core_alu_tb.v \
+								z_core_branch_pred_tb.sv \
 								z_core_control_u_tb.sv \
 								z_core_trap_tb.sv \
 								z_core_decoder_tb.v \
@@ -209,3 +210,7 @@ regression-rvc:
 	@for test in $(RVC_TBS); do \
 		$(MAKE) -f ../tb/Makefile run SIM=$(SIM) TB_FILE=$$test || exit $$?; \
 	done
+
+.PHONY: dcache-counter
+dcache-counter:
+	python3 run-dcache-counter.py

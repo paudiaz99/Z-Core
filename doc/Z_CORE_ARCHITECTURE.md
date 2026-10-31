@@ -340,3 +340,16 @@ The processor uses a unified address space for instructions and data:
 | `0x0400_1000` - `0x0400_1FFF` | GPIO          | General Purpose I/O   |
 | `0x0400_2000` - `0x0400_2FFF` | Timer         | 64-bit Timer/Counter    |
 
+
+### Data-cache miss counter
+
+`mhpmcounter12`/`mhpmcounter12h` (`0xb0c`/`0xb8c`) count cached demand
+load/store misses, once per MEM request, including write-buffer-forwarded
+misses. Cache hits, uncached MMIO, refills and maintenance are excluded.
+Read-only aliases are `hpmcounter12`/`hpmcounter12h` (`0xc0c`/`0xc8c`).
+
+The read-only Machine bank at `0xfc0 + index` / `0xfe0 + index` holds independent
+User-mode counts for indices 0 and 2–12. The M-only baseline has zero User counts;
+the Linux preparation adds M/U privilege qualification. Total counters retain
+their existing meanings. Run `python3 tb/run-dcache-counter.py` for demand-miss,
+64-bit rollover and alias checks. Linux exposes `perf stat -e dcache-misses -u`.

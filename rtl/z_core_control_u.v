@@ -169,6 +169,7 @@ reg        if_id_valid;
 reg        if_id_branch_taken_pred;
 reg [31:0] if_id_branch_target_pred;
 reg [4:0]  if_id_ghr_snapshot;
+reg        if_id_icache_hit;
 
 // --- ID/EX Pipeline Register ---
 reg [31:0] id_ex_pc;
@@ -191,6 +192,7 @@ reg        id_ex_valid;
 reg        id_ex_branch_taken_pred;
 reg [31:0] id_ex_branch_target_pred;
 reg [4:0]  id_ex_ghr_snapshot;
+reg        id_ex_icache_hit;
 
 // --- ID/EX CSR Pipeline Fields (Zicsr) ---
 reg        id_ex_is_csr;
@@ -216,6 +218,7 @@ reg [3:0]  ex_mem_amo_op;
 reg        ex_mem_reg_write;
 reg        ex_mem_valid;
 reg        ex_mem_retire;
+reg        ex_mem_icache_hit;
 
 // --- MEM/WB Pipeline Register ---
 reg [31:0] mem_wb_result;
@@ -223,6 +226,7 @@ reg [4:0]  mem_wb_rd;
 reg        mem_wb_reg_write;
 reg        mem_wb_valid;
 reg        mem_wb_retire;
+reg        mem_wb_icache_hit;
 reg [2:0]  mem_wb_funct3;
 reg [1:0]  mem_wb_alu_result_lo;
 
@@ -757,7 +761,6 @@ wire load_pulse;
 wire write_pulse;
 wire mem_uncached_pulse;
 wire inst_fetch_pulse;
-wire inst_cache_miss_pulse;
 
 wire perf_mem_access = ex_mem_valid && (ex_mem_is_load || ex_mem_is_store);
 reg  perf_mem_access_counted;
@@ -770,6 +773,23 @@ always @(posedge clk) begin
         perf_mem_access_counted <= 1'b1;
 end
 
+reg  perf_dcache_access_counted;
+always @(posedge clk) begin
+    if (~rstn)
+        perf_dcache_access_counted <= 1'b0;
+    else if ((!mem_stall && !ex_stall) || amo_calc)
+        perf_dcache_access_counted <= 1'b0;
+    else if (data_cache_cs)
+        perf_dcache_access_counted <= 1'b1;
+end
+
+wire perf_user_mode;
+reg perf_ex_mem_user;
+reg perf_mem_wb_user;
+
+wire data_cache_miss_pulse = data_cache_cs && !data_cache_cache_hit &&
+                             !perf_dcache_access_counted;
+
 wire perf_mem_access_first = perf_mem_access && !perf_mem_access_counted; // Pulse
 assign load_pulse         = perf_mem_access_first && ex_mem_is_load;
 assign write_pulse        = perf_mem_access_first && ex_mem_is_store;
@@ -778,8 +798,11 @@ assign mem_uncached_pulse = perf_mem_access_first && data_uncacheable_mem;
 
 assign inst_fetch_pulse = fetch_fill_valid;
 
-// Count deliveries, excluding lookahead probes.
-wire inst_cache_hit_pulse = consume_inst && cache_hit_q && !flush;
+// A retired instruction was consumed either from the I-cache or from its
+// refill. Exactly one pulse follows instret.
+wire inst_cache_hit_pulse = mem_wb_retire && mem_wb_icache_hit;
+wire inst_cache_miss_pulse = mem_wb_retire && !mem_wb_icache_hit;
+wire inst_cache_user = perf_mem_wb_user;
 
 z_core_csr_file #(
     .DATA_WIDTH(DATA_WIDTH)
@@ -799,14 +822,19 @@ z_core_csr_file #(
     .mtip(mtip),
     .msip(msip),
     .instret_pulse(mem_wb_retire),
-    .inst_cache_hit_pulse(inst_cache_hit_pulse),  // 1-cycle pulse per consumed I-cache hit
+    .inst_cache_hit_pulse(inst_cache_hit_pulse),
+    .inst_cache_user(inst_cache_user),
     .data_cache_hit_pulse(data_cache_hit_comb),
+    .data_cache_miss_pulse(data_cache_miss_pulse),
+    .perf_user_mode(perf_user_mode),
+    .data_access_user(perf_ex_mem_user),
+    .instret_user_pulse((mem_wb_retire && perf_mem_wb_user)),
     .mem_read_pulse(load_pulse),
     .mem_write_pulse(write_pulse),
     .mem_inst_fetch_pulse(inst_fetch_pulse),
     .mem_uncached_pulse(mem_uncached_pulse),
-    .branch_misprediction_pulse(prediction_flush), // No need pulse: Always single cycle
-    .pipeline_flush_pulse(flush),
+    .branch_misprediction_pulse(prediction_flush && !ex_stall),
+    .pipeline_flush_pulse(flush && !ex_stall),
     .inst_cache_miss_pulse(inst_cache_miss_pulse),
     .mstatus_mie(csr_mstatus_mie),
     .mtvec_out(csr_mtvec),
@@ -849,13 +877,15 @@ wire branch_target_misspredict;
 wire [4:0] ghr_out;
 
 wire [31:0] branch_predictor_target = is_branch ? branch_target : (is_jump ? jump_target : 32'b0);
+wire branch_resolve = is_branch && !ex_stall;
+wire jump_resolve   = is_jump   && !ex_stall;
 
 z_core_branch_pred branch_predictor(
     .clk(clk),
     .rstn(rstn),
     .branch_taken(branch_taken || is_jump),
-    .is_branch(is_branch),
-    .is_jump(is_jump),
+    .is_branch(branch_resolve),
+    .is_jump(jump_resolve),
     .inst_addr_wr(id_ex_pc),
     .branch_target_wr(branch_predictor_target),
     .inst_addr_rd(PC),
@@ -965,7 +995,7 @@ always @(posedge clk) begin
     end else begin
         if(inst_cache_hit_consume) begin
             instruction_hit_pred <= (instruction_hit_pred == 3'd7) ? 3'd7 : instruction_hit_pred + 1;
-        end else if(inst_cache_miss_pulse) begin
+        end else if(inst_cache_miss_issue) begin
             instruction_hit_pred <= (instruction_hit_pred == 3'd0) ? 3'd0 : instruction_hit_pred - 1;
         end else begin
             instruction_hit_pred <= instruction_hit_pred;
@@ -977,12 +1007,12 @@ wire drain_prediction = instruction_hit_pred[2];
 wire mem_can_issue = !mem_op_pending && !fetch_wait && !mem_busy && !mem_ready;
 wire drain_wb = (div_stall || full_out || drain_prediction || fence_stall || store_buffer_hazard) && !empty_out
                 && !mem_op_pending && !fetch_wait && !mem_ready && !wb_out_valid
-                && !wb_issue_valid && !mem_busy && !flush;
+                && !wb_issue_valid && !mem_busy && (!flush || (prediction_flush && ex_stall));
 wire inst_fetch_can_issue = !mem_busy && !mem_op_pending && !mem_ready
                             && !drain_wb && !wb_out_valid && !wb_issue_valid
                             && !(ex_mem_valid && (ex_mem_is_load || ex_mem_is_store || ex_mem_is_amo));
 
-assign inst_cache_miss_pulse = !flush
+wire inst_cache_miss_issue = !flush
                             && !fetch_wait
                             && !stall
                             && fetch_demand_miss
@@ -1065,11 +1095,12 @@ always @(posedge clk) begin
         if_id_branch_taken_pred <= 0;
         if_id_branch_target_pred <= 0;
         if_id_ghr_snapshot <= 0;
+        if_id_icache_hit <= 0;
     end else begin
         if (fetch_wait && mem_ready) begin
             fetch_wait <= 0;
             fetch_discard <= 0;
-        end else if (inst_cache_miss_pulse) begin
+        end else if (inst_cache_miss_issue) begin
             fetch_wait <= 1;
             fetch_discard <= 0;
             fetch_pc <= fetch_demand_addr;
@@ -1091,6 +1122,7 @@ always @(posedge clk) begin
             if_id_branch_taken_pred <= branch_taken_pred;
             if_id_branch_target_pred <= branch_target_pred;
             if_id_ghr_snapshot <= ghr_out;
+            if_id_icache_hit <= cache_hit_q;
             PC <= next_target;
         end
     end
@@ -1141,6 +1173,7 @@ always @(posedge clk) begin
         id_ex_branch_taken_pred <= 1'b0;
         id_ex_branch_target_pred <= 32'b0;
         id_ex_ghr_snapshot <= 5'b0;
+        id_ex_icache_hit <= 1'b0;
         id_ex_is_csr <= 1'b0;
         id_ex_is_mret <= 1'b0;
         id_ex_csr_addr <= 12'b0;
@@ -1215,6 +1248,7 @@ always @(posedge clk) begin
         id_ex_branch_taken_pred <= if_id_branch_taken_pred;
         id_ex_branch_target_pred <= if_id_branch_target_pred;
         id_ex_ghr_snapshot       <= if_id_ghr_snapshot;
+        id_ex_icache_hit         <= if_id_icache_hit;
         id_ex_valid <= 1'b1;
     end else if (!stall) begin
         id_ex_valid <= 1'b0;
@@ -1249,8 +1283,11 @@ always @(posedge clk) begin
         ex_mem_amo_op <= 4'b0;
         ex_mem_reg_write <= 1'b0;
         ex_mem_retire <= 1'b0;
+        ex_mem_icache_hit <= 1'b0;
+        perf_ex_mem_user <= 1'b0;
     end else if (!mem_stall && !ex_stall) begin
         ex_mem_alu_result <= ex_result;
+        perf_ex_mem_user <= perf_user_mode;
         ex_mem_rs2_data <= fwd_rs2_data;
         ex_mem_rd <= id_ex_rd;
         ex_mem_funct3 <= id_ex_funct3;
@@ -1262,6 +1299,7 @@ always @(posedge clk) begin
         ex_mem_reg_write <= id_ex_reg_write && !id_ex_is_branch && !id_ex_is_store && !id_ex_is_mret && !ex_kill;
         ex_mem_valid <= id_ex_valid && !id_ex_is_branch && !id_ex_is_mret && !ex_kill;
         ex_mem_retire <= id_ex_valid && !ex_kill;
+        ex_mem_icache_hit <= id_ex_icache_hit;
     end else if (amo_calc) begin
         ex_mem_rs2_data <= amo_result;
         ex_mem_is_store <= 1'b1;
@@ -1410,15 +1448,19 @@ always @(posedge clk) begin
         mem_wb_rd <= 5'b0;
         mem_wb_reg_write <= 1'b0;
         mem_wb_retire <= 1'b0;
+        mem_wb_icache_hit <= 1'b0;
         mem_wb_funct3 <= 3'b0;
         mem_wb_alu_result_lo <= 2'b0;
+        perf_mem_wb_user <= 1'b0;
     end else if (((!mem_stall && !ex_stall) || cpu_mem_complete || data_cache_hit_comb) && !amo_stall) begin
         // Advance MEM/WB pipeline register when:
         // 1. No stalls (neither memory nor EX stage stalled), OR
         // 2. A memory operation just completed (even if stalled, we take the result)
         mem_wb_rd <= ex_mem_rd;
+        perf_mem_wb_user <= perf_ex_mem_user;
         mem_wb_reg_write <= (ex_mem_reg_write && !ex_mem_is_store) || ex_mem_is_rmw;
         mem_wb_retire <= ex_mem_retire;
+        mem_wb_icache_hit <= ex_mem_icache_hit;
         mem_wb_valid <= ex_mem_valid && (!ex_mem_is_store || ex_mem_is_rmw);
         mem_wb_funct3 <= ex_mem_funct3;
         mem_wb_alu_result_lo <= ex_mem_alu_result[1:0];

@@ -477,8 +477,10 @@ module z_core_control_u_tb;
         end
     end
 
+    integer rvc_warm_iterations = 0;
     always @(posedge clk) begin
         if (!rstn) begin
+            rvc_warm_iterations <= 0;
             rvc_split_misses <= 0;
             rvc_contention <= 0;
             rvc_held_fills <= 0;
@@ -490,7 +492,7 @@ module z_core_control_u_tb;
             rvc_fault_data_requests <= 0;
             rvc_warm_active <= 0;
         end else begin
-            if (uut.inst_cache_miss_pulse && uut.PC[1] &&
+            if (uut.inst_cache_miss_issue && uut.PC[1] &&
                 uut.fetch_demand_addr == (uut.PC & ~32'd3)+4)
                 rvc_split_misses <= rvc_split_misses+1;
             if (uut.fetch_demand_miss && uut.ex_mem_valid &&
@@ -503,13 +505,15 @@ module z_core_control_u_tb;
             if (uut.mem_op_pending && uut.mem_req && uut.mem_addr >= 32'h05000000)
                 rvc_fault_data_requests <= rvc_fault_data_requests+1;
             if (rvc_warm_enabled) begin
-                if (!rvc_warm_active && uut.consume_inst && uut.PC==2 && uut.reg_file.reg_r8_q==1) begin
+                if (uut.consume_inst && uut.PC==2)
+                    rvc_warm_iterations <= rvc_warm_iterations+1;
+                if (!rvc_warm_active && uut.consume_inst && uut.PC==2 && rvc_warm_iterations==2) begin
                     rvc_warm_active <= 1;
                     rvc_warm_count <= 1;
                 end else if (rvc_warm_active && uut.PC<66) begin
                     if (uut.consume_inst) rvc_warm_count <= rvc_warm_count+1;
                     if (!uut.consume_inst || uut.stall) rvc_warm_bubbles <= rvc_warm_bubbles+1;
-                    if (uut.inst_cache_miss_pulse) rvc_warm_misses <= rvc_warm_misses+1;
+                    if (uut.inst_cache_miss_issue) rvc_warm_misses <= rvc_warm_misses+1;
                 end else if (rvc_warm_active) begin
                     rvc_warm_active <= 0;
                 end

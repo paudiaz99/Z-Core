@@ -31,13 +31,22 @@ module z_core_compressed_tb;
         .s_axil_rready(rready && !hold_response)
     );
 
+    // Retired cache hit/miss accounting must partition the retired stream,
+    // including mixed 16/32-bit instructions and instructions split across words.
+    always @(negedge clk) if (rstn) begin
+        if ((uut.u_csr_file.mhpmcounter3_r + uut.u_csr_file.mhpmcounter9_r) !==
+            uut.u_csr_file.minstret_r)
+            $fatal(1,"Instruction cache counters do not sum to instret");
+    end
+
     integer cursor, tests=0, trap_count=0, discard_count=0, split_misses=0;
+    integer warm_iterations=0;
     integer bus_reads=0, warm_instructions=0, data_fetch_contention=0, held_fill_count=0;
     reg warm_test=0, warm_started=0;
     always @(posedge clk) if (rstn) begin
         if (uut.trap_enter_r) trap_count=trap_count+1;
         if (uut.fetch_discard && uut.fetch_wait && uut.mem_ready) discard_count=discard_count+1;
-        if (uut.inst_cache_miss_pulse) begin
+        if (uut.inst_cache_miss_issue) begin
             if (uut.fetch_valid || uut.fetch_wait || uut.flush)
                 $fatal(1,"Instruction AXI request was not a demand miss");
             if (uut.fetch_demand_addr[1:0] != 0) $fatal(1,"Unaligned instruction read");
@@ -47,7 +56,7 @@ module z_core_compressed_tb;
         if (uut.fetch_demand_miss && uut.ex_mem_valid &&
             (uut.ex_mem_is_load || uut.ex_mem_is_store)) begin
             data_fetch_contention=data_fetch_contention+1;
-            if (uut.inst_cache_miss_pulse) $fatal(1,"Instruction fetch bypassed a data access");
+            if (uut.inst_cache_miss_issue) $fatal(1,"Instruction fetch bypassed a data access");
         end
         if (uut.fetch_fill_valid && uut.stall) held_fill_count=held_fill_count+1;
         if (arvalid && arready) begin
@@ -55,7 +64,10 @@ module z_core_compressed_tb;
             if (araddr >= 32'h04000000) $fatal(1,"Instruction lookahead read MMIO: %h",araddr);
         end
         if (warm_test) begin
-            if (uut.consume_inst && uut.PC==2 && uut.reg_file.reg_r8_q==1) warm_started=1;
+            if (uut.consume_inst && uut.PC==2) begin
+                warm_iterations=warm_iterations+1;
+                if (warm_iterations==3) warm_started=1;
+            end
             if (warm_started && uut.PC>=2 && uut.PC<66) begin
                 if (!uut.consume_inst || uut.stall) $fatal(1,"Warm split stream bubbled at %h",uut.PC);
                 warm_instructions=warm_instructions+1;
@@ -82,7 +94,7 @@ module z_core_compressed_tb;
             repeat(4) @(negedge clk);
             for (i=0;i<4096;i=i+1) ram.mem[i]=32'h00010001;
             cursor=0; trap_count=0; discard_count=0; split_misses=0;
-            bus_reads=0; warm_instructions=0; data_fetch_contention=0; held_fill_count=0;
+            warm_iterations=0; bus_reads=0; warm_instructions=0; data_fetch_contention=0; held_fill_count=0;
         end
     endtask
     task automatic start;
