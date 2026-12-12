@@ -28,15 +28,16 @@ module z_core_write_buffer_scoreboard_tb;
     task cycle;
         input write_en, read_en;
         input [31:0] write_addr, write_data, load_addr;
-        reg expected_valid, expected_forward, expected_pending, accepted, bypass;
+        reg expected_valid, expected_forward, expected_pending, accepted, bypass, match_any, merged;
         reg [31:0] expected_addr, expected_data, expected_forward_data;
-        integer i;
+        integer i, j;
         begin
             @(negedge clk);
             wr = write_en; rd = read_en;
             addr = write_addr; data = write_data; query = load_addr;
-            accepted = wr && ((count < 8) || rd ||
-                        ((count > 0) && model_addr[count-1] == addr));
+            match_any = 0;
+            for (i = 0; i < count; i = i + 1) if (model_addr[i] == addr) match_any = 1;
+            accepted = wr && ((count < 8) || rd || match_any);
             expected_forward = 0;
             expected_forward_data = 0;
             for (i = 0; i < count; i = i + 1)
@@ -44,8 +45,7 @@ module z_core_write_buffer_scoreboard_tb;
                     expected_forward = 1;
                     expected_forward_data = model_data[i];
                 end
-            expected_pending = expected_forward || (wr && addr == query &&
-                               ((count < 8) || (count > 0 && model_addr[count-1] == addr)));
+            expected_pending = expected_forward || (wr && addr == query && ((count < 8) || match_any));
             if (accepted && addr == query) begin
                 expected_forward = 1;
                 expected_forward_data = data;
@@ -75,9 +75,10 @@ module z_core_write_buffer_scoreboard_tb;
                 count = count - 1;
             end
             if (accepted && !bypass) begin
-                if (count > 0 && model_addr[count-1] == addr)
-                    model_data[count-1] = data;
-                else begin
+                merged = 0;
+                for (i = 0; i < count; i = i + 1)
+                    if (model_addr[i] == addr) begin model_data[i] = data; merged = 1; end
+                if (!merged) begin
                     model_addr[count] = addr;
                     model_data[count] = data;
                     count = count + 1;
@@ -90,6 +91,11 @@ module z_core_write_buffer_scoreboard_tb;
                 $fatal(1, "Drain mismatch at cycle %0d", cycles);
             if (empty !== (count == 0) || full !== (count == 8) || dut.elem_count !== count)
                 $fatal(1, "Count mismatch at cycle %0d: got %0d expected %0d", cycles, dut.elem_count, count);
+            for (i = 0; i < 8; i = i + 1)
+                for (j = i + 1; j < 8; j = j + 1)
+                    if (dut.write_buffer_valid[i] && dut.write_buffer_valid[j] &&
+                        dut.write_buffer_address[i] == dut.write_buffer_address[j])
+                        $fatal(1, "Two entries for line %h at cycle %0d", dut.write_buffer_address[i], cycles);
             cycles = cycles + 1;
         end
     endtask
@@ -115,7 +121,7 @@ module z_core_write_buffer_scoreboard_tb;
             random_rd = $random(seed);
             random_addr = 'h1000 + 4*($random(seed) & 15);
             if (count > 0 && ($random(seed) & 3) == 0)
-                random_addr = model_addr[count-1];
+                random_addr = model_addr[($random(seed) & 32'h7fffffff) % count];
             random_data = $random(seed);
             random_query = ($random(seed) & 1) ? random_addr : 'h1000 + 4*($random(seed) & 15);
             cycle(random_wr, random_rd, random_addr, random_data, random_query);

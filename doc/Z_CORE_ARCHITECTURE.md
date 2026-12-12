@@ -2,7 +2,7 @@
 
 ## Overview
 
-Z-Core is a 32-bit RISC-V processor implementing the **RV32IM** base integer instruction set with the **Zicsr extension** for Control and Status Register access. It uses a **5-stage pipelined architecture** (IF, ID, EX, MEM, WB) with an AXI4-Lite memory interface and supports **M-mode interrupt handling**.
+Z-Core is a 32-bit RISC-V processor implementing the **RV32IM** base integer instruction set with the **Zicsr extension** for Control and Status Register access. It uses a **5-stage pipelined architecture** (IF, ID, EX, MEM, WB) with an AXI4-subset memory interface (INCR line bursts + AXI4-Lite peripherals) and supports **M-mode interrupt handling**.
 
 ## Z-Core Architecture Diagram
 
@@ -23,9 +23,11 @@ The **Control Unit** is the top-level module of the processor core. It orchestra
   - Detects Control Hazards (Branch/Jump) and flushes the pipeline.
 - **Forwarding Unit**: Solves Data Hazards by forwarding results from EX/MEM and MEM/WB stages to the ID/EX stage.
 - **System Signals**: Handles reset logic and halt signals (for simulation/verification).
-- **Instruction Cache**: Z-Core includes a parameterizable direct-mapped instruction cache (`rtl/z_core_instr_cache.v`) used by the fetch stage to reduce repeated AXI-Lite instruction fetches on short loops and hot code paths. At a high level it stores recently fetched 32-bit instructions improving instruction throughput.
-- **Data Cache**: Z-Core includes a parameterizable 2-way set-associative data cache (`rtl/z_core_data_cache.v`) with a write-back, write-allocate policy and single cycle throughput. Deploys LRU replacement policy for avoidance of potential conflicts and higher performance.
-- **Branch Predictor**: A Two-Bit branch predictor is implemented. It tracks recent branches and jumps in order to predict their future behaviour. The predictor includes a Branch History Table (BHT) and a Branch Target Buffer (BTB), these are direct-mapped tables that store the predictor bits and recent branch/jump addresses.
+- **Instruction Cache**: 32 KiB, two-way set-associative (`rtl/z_core_instr_cache.v`), 1024 sets of 16-byte lines, one-cycle lookup. A miss fetches the whole line as one 4-beat burst (a queued read, ARID 1); beats are delivered to the fetch buffer as they arrive and the line becomes visible (tag/valid) only with the last beat. A fill overtaken by a flush still completes and is kept. A duplicate tag RAM serves the probe port used by the next-line prefetcher (`rtl/z_core_iprefetch.v`), which fetches line L+1 when fetch enters (or misses on) line L, as a queued read (ARID 2) at the lowest priority; it can be in flight with a demand fetch and with data line reads.
+- **Data Cache**: 32 KiB, two-way set-associative (`rtl/z_core_data_cache.v`), 1024 sets of 16-byte lines, write-back / write-allocate, one LRU bit per set. A miss emits the dirty victim line whole to the write buffer and refills with one 4-beat burst (a store miss merges its bytes into the installed line). Metadata RAM collisions are covered by bypass registers; a walker clears metadata after reset and a clean walker writes back every dirty line on request (used by FENCE.I on the FPGA build).
+- **Write Buffer**: 8 entries of one line each (`rtl/z_core_write_buffer.v`); each entry drains as one 4-beat write burst. Re-evicting a buffered line updates its existing entry, and loads can forward the whole line from the buffer. A same-cycle incoming line is forwarded when `write_enable && (!full || merge_any)`, not when it is accepted: acceptance depends on drain, which depends on the EX stall, and gating on it closed a combinational loop.
+- **Deferred Misses**: a line-merged MSHR (`rtl/z_core_mshr.v`) with four line entries of four load slots each lets independent instructions and cache hits proceed while cacheable plain load and store misses wait. Accesses to a line with a live entry merge into it; a store writes its bytes into the entry and retires, waiting only for older loads of its line. Each entry has its own queued AXI read (ARID 4-7), and an installer puts arrived lines into the D-cache (dirty when they hold store bytes). A register scoreboard (`rtl/z_core_scoreboard.v`) stalls consumers and prevents an old load from overwriting a younger destination write, therefore loads complete out of order. A miss whose line is still in the write buffer is forwarded from it instead. Atomics, uncached or faulting accesses, CSR operations, FENCE, trap entry and MRET wait for pending misses. A load or store reaching EX while misses are pending is held one cycle, so its uncached/misaligned/fault check comes from a register (this keeps the ALU address out of the stall-to-fetch path). `MSHR_EN=0` selects blocking misses.
+- **Branch Predictor**: A tournament selector chooses between local and GShare two-bit direction predictions. A tagged, halfword-indexed Branch Target Buffer (BTB) stores branch/jump targets and identifies returns. A 16-entry return address stack (RAS) supplies targets for learned return sites. When the RAS is empty, it falls back to the BTB target. See [Return Address Prediction](PIPELINE.md#return-address-prediction) for update and overflow behavior.
 - **CSR Access & Trap Handling**: Implements the Zicsr extension for atomic CSR read-modify-write operations and M-mode trap entry/exit logic for both **interrupts** and **exceptions**. See the [Exceptions & Interrupts Documentation](EXCEPTIONS_AND_INTERRUPTS.md) for full details.
 
 The following components are **instantiated internally** within the Control Unit structure:
@@ -209,19 +211,19 @@ Although not a standalone module, the Control Unit contains dedicated logic acti
 - **Function**: Handles data alignment for byte/halfword/word accesses (LB, LH, LW, SB, SH, SW).
 - **Alignment**:
   - Shifts write data to correct byte lanes based on address LSBs.
-  - Generates appropriate Write Strobes (`wstrb`) for the AXI-Lite interface.
+  - Generates appropriate Write Strobes (`wstrb`) for the bus.
   - Sign-extends or zero-extends read data based on instruction type (signed vs unsigned loads).
-- **Arbiter**: Manages access to the AXI-Lite Master, prioritizing data access (Load/Store) over instruction fetch if a conflict occurs.
+- **Arbiter**: Issues one line read per cycle. A demand instruction fetch goes first, then an MSHR fill, then a prefetch.
 
-### 1.7 AXI-Lite Master (`axil_master`)
+### 1.7 AXI Master (`axil_master`)
 
-A separate module instantiated within the Control Unit (`u_axil_master`) to handle AXI4-Lite bus protocol communication.
+A separate module instantiated within the Control Unit (`u_axil_master`) to handle bus protocol communication. It implements an AXI4 subset with IDs: single transfers (ARLEN/AWLEN = 0, AXI4-Lite compatible) and 4-beat INCR line bursts (ARLEN/AWLEN = 3) at line-aligned addresses. The single-transaction port presents read beats to the core one at a time (`mem_rvalid`, `mem_rbeat`), followed by `mem_ready`. A second port takes queued line reads (ARID 1 demand fetch, 2 prefetch, `{1, e}` MSHR entry e) and routes their beats back by RID. Write-buffer drains are posted: `mem_ready` comes at the last W beat and B responses are collected afterwards (`mem_wr_out`). Uncached stores wait for their own B. See [CACHE.md](CACHE.md).
 
-- **Role**: Bridges the internal simple memory interface (Request/Grant) to the AXI4-Lite protocol.
-- **Channels**: Manages all 5 AXI4-Lite channels (AW, W, B, AR, R).
+- **Role**: Bridges the core memory requests to the AXI bus.
+- **Channels**: Manages the five AXI channels (AW, W, B, AR, R).
 - **Features**:
   - Handles handshake signals (`VALID`/`READY`).
-  - Serializes requests if necessary (though current CPU is single-issue blocking).
+  - Up to four queued line reads in flight, beats routed by RID.
   - Converts internal read/write signals into AXI address and data phases.
 
 ### 1.8 CSR File (`z_core_csr_file`)
@@ -245,6 +247,8 @@ Implements the RISC-V **M-mode Control and Status Registers** per Privileged Spe
 | `0xB80` | `mcycleh` | RO | Cycle counter (high 32 bits) |
 | `0xB02` | `minstret` | RO | Retired instruction counter (low 32 bits) |
 | `0xB82` | `minstreth` | RO | Retired instruction counter (high 32 bits) |
+| `0xB03`-`0xB0C` | `mhpmcounter3`-`12` | RW | Cache, memory-access, branch and flush event counters (`h` at `0xB83`-`0xB8C`) |
+| `0xB0D`-`0xB1F` | `mhpmcounter13`-`31` | RO | Memory-system counters: MSHR loads and lines, bus in flight and requests per source, SDRAM waits (`h` at `0xB8D`-`0xB9F`; see [CACHE.md](CACHE.md#memory-system-counters-hpmcounter13-31)) |
 
 **Key Features:**
 - Atomic read-modify-write for all CSR instructions (CSRRW/S/C and immediate variants)
@@ -265,7 +269,7 @@ The **AXI-Lite RAM** serves as the main memory for the SoC, storing both program
 
 ### 2.2 AXI-Lite Interconnect (`axil_interconnect`)
 
-Connects the Control Unit (Master) to multiple Slaves based on the address map.
+Connects the Control Unit (Master) to multiple Slaves based on the address map. It is a router for one master: up to four reads or four writes may be outstanding to one slave, returned in order with their IDs. Reads and writes never overlap, and unmapped accesses get DECERR.
 
 **Configuration:**
 - 1 Slave Interface (from Control Unit)
@@ -346,6 +350,9 @@ The processor uses a unified address space for instructions and data:
 `mhpmcounter12`/`mhpmcounter12h` (`0xb0c`/`0xb8c`) count cached demand
 load/store misses, once per MEM request, including write-buffer-forwarded
 misses. Cache hits, uncached MMIO, refills and maintenance are excluded.
+With `MSHR_EN=1`, each load or store that merges into a line already being
+fetched is its own MEM request and counts as a miss, so the count can exceed
+line fills.
 Read-only aliases are `hpmcounter12`/`hpmcounter12h` (`0xc0c`/`0xc8c`).
 
 The read-only Machine bank at `0xfc0 + index` / `0xfe0 + index` holds independent

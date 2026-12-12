@@ -12,7 +12,8 @@ module z_core_wb_forward_tb;
         .m_axil_rdata(32'b0), .m_axil_rresp(2'b0), .m_axil_rvalid(1'b0),
         .meip(1'b0), .mtip(1'b0), .msip(1'b0)
     );
-    reg [31:0] mem_addr = 0, enqueue_addr = 0, enqueue_data = 0;
+    reg [31:0] mem_addr = 0, enqueue_addr = 0;
+    reg [127:0] enqueue_data = 0;
     reg [2:0] funct3 = 2;
     reg is_load = 0, enqueue = 0, mem_valid = 0, blocked = 0;
     integer checks = 0;
@@ -76,12 +77,10 @@ module z_core_wb_forward_tb;
         force dut.ex_mem_fwd_ok = 0;
         force dut.data_cache_dirty_writeback_enabled = enqueue;
         force dut.data_cache_dirty_writeback_addr = enqueue_addr;
-        force dut.data_cache_dirty_writeback_data = enqueue_data;
+        force dut.data_cache_dirty_writeback_line = enqueue_data;
         rstn = 1;
         repeat (20) @(negedge clk);
-        enqueue = 1; enqueue_addr = 'h00000138; enqueue_data = 'h80fe7f01;
-        @(negedge clk);
-        enqueue_addr = 'h0000013c; enqueue_data = 'hdeadbeef;
+        enqueue = 1; enqueue_addr = 'h00000130; enqueue_data = {32'hdeadbeef, 32'h80fe7f01, 32'h0, 32'h0};
         @(negedge clk); enqueue = 0;
 
         load_case(3'b010, 0, 'h80fe7f01);

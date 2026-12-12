@@ -25,3 +25,6 @@ z_core_branch_pred.v
 z_core_data_cache.v
 z_core_pma.v
 z_core_write_buffer.v
+z_core_iprefetch.v
+z_core_mshr.v
+z_core_scoreboard.v

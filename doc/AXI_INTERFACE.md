@@ -1,8 +1,8 @@
-# Z-Core AXI-Lite Interface Documentation
+# Z-Core Bus Interface
 
 ## Overview
 
-The Z-Core processor communicates with external memory through an AXI4-Lite interface. This document describes the interface architecture, signal descriptions, and timing requirements.
+Memory uses an AXI4 subset. Cache fills and write-backs are 4-beat bursts. Uncached accesses are single transfers, and the peripherals stay AXI4-Lite. This page describes those channels and the single-transfer timing. Line bursts and the MSHR are in [CACHE.md](CACHE.md).
 
 ## Architecture
 

@@ -1,7 +1,7 @@
 module z_core_wb_arbitration_tb;
     reg clk = 0, rstn = 0;
     always #5 clk = ~clk;
-    z_core_control_u #(.INST_CACHE_DEPTH(16), .DATA_CACHE_DEPTH(16)) dut (
+    z_core_control_u #(.MSHR_EN(0), .INST_CACHE_DEPTH(16), .DATA_CACHE_DEPTH(16)) dut (
         .clk(clk), .rstn(rstn), .m_axil_awready(1'b0), .m_axil_wready(1'b0),
         .m_axil_bresp(2'b0), .m_axil_bvalid(1'b0), .m_axil_arready(1'b0),
         .m_axil_rdata(32'b0), .m_axil_rresp(2'b0), .m_axil_rvalid(1'b0),
@@ -9,6 +9,8 @@ module z_core_wb_arbitration_tb;
     );
     reg mem_valid = 0, is_load = 0, cache_hit = 0, wb_arrival = 0;
     reg bus_busy = 0, bus_ready = 0, refill = 0;
+    reg beat = 0;
+    reg [1:0] beat_idx = 0;
     reg [31:0] cache_word = 'hdeadbeef, bus_word = 'h100561e4;
     reg [31:0] address = 'h138;
     reg [2:0] width = 2;
@@ -31,7 +33,7 @@ module z_core_wb_arbitration_tb;
         begin
             @(negedge clk);
             rstn = 0; mem_valid = 0; is_load = 0; cache_hit = 0;
-            wb_arrival = 0; bus_busy = 0; bus_ready = 0; refill = 0;
+            wb_arrival = 0; bus_busy = 0; bus_ready = 0; refill = 0; beat = 0;
             address = 'h138; width = 2;
             repeat (2) @(negedge clk);
             rstn = 1;
@@ -44,17 +46,19 @@ module z_core_wb_arbitration_tb;
         force dut.if_id_valid = 0;
         force dut.fetch_wait = 0;
         force dut.mem_busy = bus_busy;
+        force dut.mem_wr_out = 1'b0;
         force dut.mem_ready = bus_ready;
         force dut.mem_rdata = bus_word;
+        force dut.mem_rvalid = beat;
+        force dut.mem_rbeat = beat_idx;
         force dut.data_cache_cache_hit = cache_hit;
         force dut.data_cache_data_out = cache_word;
         force dut.data_cache_request_refill = refill;
         force dut.data_cache_dirty_writeback_enabled = 0;
         force dut.drain_wb = 0;
         force dut.wb_out_valid = wb_arrival;
-        force dut.wb_out_data = 32'h12345678;
+        force dut.wb_out_data = {96'h0, 32'h12345678};
         force dut.wb_out_address = 32'h200;
-        force dut.wb_out_strb = 4'hf;
         force dut.ex_mem_valid = mem_valid;
         force dut.ex_mem_is_load = is_load;
         force dut.ex_mem_is_store = 0;
@@ -105,7 +109,8 @@ module z_core_wb_arbitration_tb;
         @(negedge clk); bus_ready = 0; refill = 1;
         @(posedge clk); #1;
         check(dut.mem_op_pending && !dut.mem_op_is_write_buffer_r, "load issues after background write completes");
-        @(negedge clk); bus_ready = 1; bus_word = 'hcafebabe;
+        @(negedge clk); beat = 1; beat_idx = 2'd2; bus_word = 'hcafebabe;
+        @(negedge clk); beat = 0; bus_word = 'h0badf00d; bus_ready = 1;
         #1;
         check(dut.ex_mem_load_completing, "actual read response completes load");
         @(posedge clk); #1;

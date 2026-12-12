@@ -1,7 +1,7 @@
 module z_core_wb_nonblocking_tb;
     reg clk = 0, rstn = 0;
     always #5 clk = ~clk;
-    z_core_control_u #(.INST_CACHE_DEPTH(16), .DATA_CACHE_DEPTH(16)) dut (
+    z_core_control_u #(.MSHR_EN(0), .INST_CACHE_DEPTH(16), .DATA_CACHE_DEPTH(16)) dut (
         .clk(clk), .rstn(rstn), .m_axil_awready(1'b0), .m_axil_wready(1'b0),
         .m_axil_bresp(2'b0), .m_axil_bvalid(1'b0), .m_axil_arready(1'b0),
         .m_axil_rdata(32'b0), .m_axil_rresp(2'b0), .m_axil_rvalid(1'b0),
@@ -9,7 +9,8 @@ module z_core_wb_nonblocking_tb;
     );
     reg valid = 0, load_op = 0, store_op = 0, hit = 0, arrival = 0;
     reg busy = 0, ready = 0, refill = 0, enqueue = 0, fence_op = 0;
-    reg divide = 0, flush_op = 0;
+    reg divide = 0, flush_op = 0, beat = 0;
+    reg [1:0] beat_idx = 0;
     reg [31:0] address = 'h138, value = 'hdeadbeef, bus_value = 'hcafebabe;
     integer checks = 0, errors = 0, cycles;
     task check;
@@ -28,7 +29,7 @@ module z_core_wb_nonblocking_tb;
         begin
             @(negedge clk);
             rstn = 0; valid = 0; load_op = 0; store_op = 0; hit = 0;
-            arrival = 0; busy = 0; ready = 0; refill = 0; enqueue = 0;
+            arrival = 0; busy = 0; ready = 0; refill = 0; enqueue = 0; beat = 0;
             fence_op = 0; divide = 0; flush_op = 0; address = 'h138;
             repeat (2) @(negedge clk);
             rstn = 1;
@@ -54,21 +55,22 @@ module z_core_wb_nonblocking_tb;
         force dut.prediction_flush = flush_op;
         force dut.fetch_wait = 0;
         force dut.mem_busy = busy;
+        force dut.mem_wr_out = 1'b0;
         force dut.mem_ready = ready;
         force dut.mem_rdata = bus_value;
+        force dut.mem_rvalid = beat;
+        force dut.mem_rbeat = beat_idx;
         force dut.data_cache_cache_hit = hit;
         force dut.data_cache_data_out = value;
         force dut.data_cache_request_refill = refill;
         force dut.data_cache_dirty_writeback_enabled = enqueue;
         force dut.data_cache_dirty_writeback_addr = 32'h300;
-        force dut.data_cache_dirty_writeback_data = 32'h89abcdef;
-        force dut.data_cache_dirty_writeback_strb = 4'hf;
+        force dut.data_cache_dirty_writeback_line = {96'h0, 32'h89abcdef};
         force dut.instruction_hit_pred = 0;
         force dut.drain_wb = 0;
         force dut.wb_out_valid = arrival;
-        force dut.wb_out_data = 32'h12345678;
+        force dut.wb_out_data = {96'h0, 32'h12345678};
         force dut.wb_out_address = 32'h200;
-        force dut.wb_out_strb = 4'hf;
         force dut.ex_mem_valid = valid;
         force dut.ex_mem_is_load = load_op;
         force dut.ex_mem_is_store = store_op;
@@ -103,7 +105,7 @@ module z_core_wb_nonblocking_tb;
         @(negedge clk); load_op = 0; store_op = 1;
         #1;
         check(dut.data_cache_cs && dut.data_cache_wen && !dut.ex_stall, "cached store runs during write");
-        check(dut.mem_wen && dut.mem_addr == 'h200 && dut.mem_data_out_r == 'h12345678,
+        check(dut.mem_wen && dut.mem_addr == 'h200 && dut.mem_wline_r[31:0] == 'h12345678,
               "CPU activity preserves buffered bus address and data");
         store_op = 0; valid = 0; hit = 0; flush_op = 1;
         @(posedge clk); #1;
@@ -144,6 +146,9 @@ module z_core_wb_nonblocking_tb;
         @(negedge clk); busy = 1;
         #1;
         check(dut.mem_stall && dut.ex_stall && !dut.data_cache_cs, "CPU read remains blocking");
+        beat = 1; beat_idx = address[3:2];
+        @(posedge clk); #1;
+        @(negedge clk); beat = 0;
         ready = 1; busy = 0;
         @(posedge clk); #1;
         check(dut.mem_wb_valid && dut.mem_wb_fwd_result == 'hcafebabe, "actual read response completes waiting load");
@@ -167,7 +172,6 @@ module z_core_wb_nonblocking_tb;
         release dut.wb_out_valid;
         release dut.wb_out_data;
         release dut.wb_out_address;
-        release dut.wb_out_strb;
         enqueue = 1;
         @(posedge clk); #1;
         @(negedge clk); enqueue = 0; divide = 1;

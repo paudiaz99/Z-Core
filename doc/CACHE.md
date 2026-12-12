@@ -2,147 +2,90 @@
 
 ## Overview
 
-Z-Core includes two parameterizable, 1-cycle latency caches designed to decouple the processor pipeline from AXI-Lite memory latency:
-1. **Instruction Cache**: Direct-mapped, read-only cache integrated into the IF (Instruction Fetch) stage.
-2. **Data Cache**: Single cycle 2-way set-associative, write-back, write-allocate cache integrated into the MEM (Memory) stage. Uses LRU policy to avoid potential conflicts.
+Z-Core has two caches. A lookup takes one cycle, so the pipeline does not wait on memory when the data is already there.
 
----
+The instruction cache is 32 KiB and two-way. Lines are 16 bytes. A miss fills the whole line with one burst. A small prefetcher can ask for the next line at the same time.
 
-## 1. Instruction Cache (`z_core_instr_cache.v`)
+The data cache is the same size and shape. It is write-back and write-allocate, and it chooses the victim with one LRU bit per set. A dirty victim goes into an 8-entry write buffer. Each entry holds one line and later writes it back as one burst.
 
-The Instruction Cache is designed for high-throughput sequential and branching instruction fetches, delivering 1 instruction per cycle.
+A normal load or store miss does not stop the pipeline. It joins a four-entry miss buffer (the MSHR). Several loads to the same line share one entry, and that entry has its own bus read. A store writes its bytes into the entry and finishes. Instructions that need a register still waiting on a load are held by a scoreboard. Set `MSHR_EN` to 0 if you want the old behaviour, where a miss blocks until the line arrives.
 
-### Architecture
+`INST_CACHE_DEPTH` and `DATA_CACHE_DEPTH` are the number of words in one way. The default is 4096, which is 1024 sets of four words.
 
-| Parameter | Value |
-|-----------|-------|
-| Organization | Direct-mapped |
-| Default Size | 4096 words (16 KB) |
-| Sets (`CACHE_DEPTH`) | 4096 (configurable) |
-| Line Size | 32 bits (1 word) |
-| Latency | 1 cycle (synchronous read) |
-| Replacement | Implicit (overwrite on index match) |
+## Instruction cache
 
-### Key Features
-- **Atomic Storage**: Uses a single packed array `{tag, data}` enabling single inferred BRAM mapping.
-- **Sideband Valid Bits**: Valid bits are stored in registers for cheap clear-on-reset capability.
-- **RAW Bypass**: Safe Read-After-Write bypass. If a refill writes to the same index being read in the same cycle, the cache forwards the freshly-written data.
+| | |
+|---|---|
+| Organization | 2-way |
+| Size | 32 KiB |
+| Line | 16 bytes, one burst |
+| Lookup | 1 cycle |
 
-### Pipeline Integration (IF Stage)
-The fetch FSM presents `addr_rd` combinationally from the next-PC multiplexer every cycle. The cache returns the lookup result (`data_out`, `valid_d`) on the next clock edge.
-On a miss (`!valid_d`), the fetch stage stalls (`fetch_wait`), requests a 32-bit AXI read, and upon receiving the data, writes it into the cache via the `wen`, `addr_wr`, and `data_in` ports.
+A miss requests the line on bus ID 1. Words are sent to the fetch buffer as they arrive. The line can be hit only after the last word is written. An uncached fetch is a single read and is not stored in the cache.
 
----
+`FENCE.I` walks every set and marks it invalid. The same walk runs after reset.
 
-## 2. Data Cache (`z_core_data_cache.v`)
+## Next-line prefetch
 
-The Data Cache is a 2-way set-associative cache handling load/store memory operations. It significantly reduces stall cycles for memory-intensive workloads exhibiting data locality. The cache is built in a pipelined manner so that it can achieve single cycle throughput while maintaining synchronous reads and writes, enabling the synthesis to BRAM in FPGAs.
+When fetch uses line L, or misses on L, the prefetcher looks up line L+1. If that line is missing and the address is executable, it requests the line on bus ID 2. Only one prefetch waits at a time. A demand fetch has priority. A prefetch can still be on the bus together with a demand fill and with data fills. Set `IPREFETCH_EN` to 0 to turn this off.
 
-### Architecture
+## Data cache
 
-| Parameter | Value |
-|-----------|-------|
-| Organization | 2-way set-associative |
-| Default Size | 8192 words (2 ways × 4096 sets, 32 KB) |
-| Sets (`CACHE_DEPTH`) | 4096 (configurable) |
-| Line Size | 32 bits (1 word) |
-| Write Policy | Write-back, write-allocate |
-| Replacement | LRU (1-bit per way) |
-| Refill | External LSU (cache asserts `request_refill`, LSU drives `refill_complete`) |
+| | |
+|---|---|
+| Organization | 2-way, LRU |
+| Size | 32 KiB |
+| Line | 16 bytes |
+| Policy | write-back, write-allocate |
 
-### Port Summary
+A hit returns the word on the next cycle. A miss sends a dirty victim to the write buffer and refills the line. If the missing line is still in the write buffer, it is copied back into the cache and is not read from memory again.
 
-| Port | Dir | Width | Description |
-|------|-----|-------|-------------|
-| `clk`, `rstn` | in | 1 | Clock, active-low reset |
-| `cs` | in | 1 | Chip-select — gates all access (0 = idle) |
-| `wen` | in | 1 | Write enable (1=write, 0=read), only meaningful when `cs=1` |
-| `addr` | in | 32 | Word-aligned address |
-| `data_in` | in | 32 | Write data (or refill data when `refill_complete=1`) |
-| `refill_complete` | in | 1 | LSU signal: install line at `addr` with `data_in` |
-| `data_out` | out | 32 | Read result (registered, 1-cycle latency) |
-| `cache_hit` | out | 1 | Hit indicator (registered, 1-cycle latency) |
-| `request_refill` | out | 1 | Set on miss; tells LSU to fetch (and writeback if needed) |
-| `dirty_writeback_enabled` | out | 1 | Set with `request_refill` when victim is dirty |
-| `dirty_writeback_addr` | out | 32 | Drives miss `addr`|
-| `dirty_writeback_data` | out | 32 | Victim line data to be written back |
+A store that misses merges its bytes into the line when the line is installed. With the MSHR enabled, that store leaves the memory stage and the pipeline continues.
 
-**Important:** `cache_hit`, `data_out`, `request_refill`, `dirty_writeback_*` are all registered — they must be sampled on the cycle **after** applying stimulus.
+After reset, a walker clears the tags and the pipeline waits until it is done. On the FPGA, `FENCE.I` uses a second walk that writes every dirty line back.
 
-### LSU ↔ Cache protocol
+## Write buffer
 
-```
-   request_refill ── 1 ─────────────── 1 ─── 0  ← cache
-   refill_complete ─ 0 ─────────────── 1 ─── 0  ← LSU drives
-   addr            : miss_addr (LSU holds it stable through complete)
-   data_in         :         ?         ↑
-                                       └── LSU drives fetched word (for read)
-                                           or store data    (for write-allocate)
-   dirty_writeback_*: valid the cycle request_refill rises; LSU must capture
-                      and perform the AXI writeback before refill_complete.
-```
+There are eight entries. If a line is written back again while it is still buffered, that entry is updated in place. The buffer does not use a second slot for the same line. A load that misses in the cache and hits in the buffer receives the whole line.
 
-The LSU is responsible for:
-1. Sampling `dirty_writeback_addr` / `_data` when `dirty_writeback_enabled=1`, issuing the AXI writeback, then
-2. Reading the missed line from memory, then
-3. Driving `addr=miss_addr`, `data_in=fetched/store_word`, `refill_complete=1` for one cycle to install the line.
+## Deferred misses
 
-## 3. Verification Plan
+There are four line entries. They use bus read IDs 4, 5, 6 and 7. Loads to a line that is already being fetched share that entry. They write their registers when the line arrives, one load per cycle, in any order.
 
-### Phase 1: Data Cache Unit-Level Testbench
+A store to a line already in flight writes its bytes into the entry and retires. It waits only when an older load of that same line has not finished. Otherwise the load could see the newer store.
 
-**File:** `tb/z_core_data_cache_tb.sv`
-**Run:** `cd sim && make -f ../tb/Makefile run TB_FILE=z_core_data_cache_tb.sv [SIM=iverilog]`
+Atomics, uncached accesses, CSR instructions, fences and traps wait until every miss has finished.
 
-| ID | Name | Coverage |
-|----|------|----------|
-| T1.01 | Reset clears all state | reset, port defaults |
-| T1.02 | `cs=0` keeps cache idle | chip-select gating |
-| T1.03 | Read miss asserts `request_refill` | miss path basics |
-| T1.04 | Read-miss refill installs line; next read hits | refill handshake |
-| T1.05 | Write hit updates data, no refill request | hit-write path |
-| T1.06 | Write miss with clean victim — no writeback | clean-victim allocate |
-| T1.07 | Write miss + refill completes write-allocate | full write-allocate |
-| T1.08 | Same tag, different indices | indexing |
-| T1.09 | Two-way fill (both sets at same index) | associativity |
-| T1.10 | Eviction with dirty victim — writeback signals exposed | dirty eviction |
-| T1.11 | Refill / writeback signals stable during 20-cycle stall | LSU pacing |
-| T1.12 | `request_refill` clears after `refill_complete` | handshake teardown |
-| T1.13 | LRU replacement correctness |
-| T1.14 | Read-fill leaves dirty=1 |
-| T1.15 | `dirty_writeback_addr` observation |
-| T1.16 | Capacity stress (all 512 × 2) | depth |
-| T1.17 | Hit-rate tracking | mixed sequence |
-| T1.18 | `dirty_writeback_enabled` stickiness |
-| T1.19 | `addr` stability contract during refill |
-| T1.20 | No interlock on pending refill |
+## Bus
 
-T1.13–T1.15, T1.18–T1.20 print `[INFO]` without hard-failing — they document RTL behavior and serve as regression oracles.
+Fills and write-backs are bursts of four words. Uncached accesses and MMIO are single transfers. Peripherals stay on AXI4-Lite. One slave can have up to four reads in flight, or up to four writes, but not both at once. A write-buffer drain may start the next burst before the previous write response comes back. An uncached store waits for its own response.
 
-### Phase 2: Integration-Level Tests
+The signal list is in [AXI_INTERFACE.md](AXI_INTERFACE.md).
 
-**File:** `tb/z_core_control_u_tb.sv` (new test tasks)
-**Run:** `cd sim && make -f ../tb/Makefile run TB_FILE=z_core_control_u_tb.sv`
+## Counters
 
-These tests exercise both caches running concurrently within the pipeline.
+`icache-misses` counts a retired instruction in the cycle its requested word arrives. Prefetches are not counted.
 
-| ID | Name | Key Check |
-|----|------|-----------|
-| T2.01 | Basic SW then LW (cache hit) | `check_reg`, `mhpmcounter4 >= 1` |
-| T2.02 | Store-load with 4 NOPs | `check_reg` |
-| T2.03 | Byte/halfword through cache | LB/LBU/LH/LHU correctness |
-| T2.04 | Cache miss + AXI refill | First load misses, second hits |
-| T2.05 | Dirty eviction writeback verification | `check_mem` on victim's addr |
-| T2.06 | Multi-address stress loop (64 addrs) | x15 error count == 0 |
-| T2.07 | Cache + branch predictor (20-iter loop) | accumulated value + counters |
-| T2.08 | Cache + timer interrupt | cache coherent after MRET |
-| T2.09 | D-cache performance counter | `mhpmcounter4` matches expected hits |
-| T2.10 | Mixed I-cache + D-cache (100-iter loop) | both counters non-zero, independent |
+`dcache-misses` counts each cached load or store that misses. A miss served from the write buffer counts too. If several loads join a fill that is already on the bus, each of them counts as a miss.
 
-### Verification Summary
+Counters 13 to 31 are read-only. They show how full the MSHR is, why a request waited, and how many reads and writes are on the bus. On Linux, `perf stat --mem` prints them.
 
-| Phase | Command | Gate |
-|-------|---------|------|
-| Compile check | `make compile TB_FILE=z_core_data_cache_tb.sv` | Anytime |
-| Unit tests | `make run TB_FILE=z_core_data_cache_tb.sv` | Phase 1 |
-| Integration tests | `make run TB_FILE=z_core_control_u_tb.sv` | Phase 2 |
+| n | Linux event | What it counts |
+|---|---|---|
+| 13 | `mshr-load-occupancy` | loads waiting in the MSHR |
+| 14 | `mshr-full-stalls` | cycles spent waiting for a free entry or load slot |
+| 15 | `mshr-line-occupancy` | line entries in use |
+| 16 | `mshr-filled` | lines that have arrived and wait to be installed |
+| 17 | `mshr-store-waits` | a store waiting behind an older load of its line |
+| 18 | `mshr-wb-waits` | a line read held back by the write buffer |
+| 19 | `mshr-bus-waits` | a line read the bus did not accept |
+| 20/21 | `bus-lfb-inflight` / `-requests` | MSHR line reads on the bus, and how many were issued |
+| 22/23 | `bus-ifetch-inflight` / `-requests` | instruction reads, including prefetches and uncached fetches |
+| 24/25 | `bus-dread-inflight` / `-requests` | single data reads (blocking refill or uncached load) |
+| 26/27 | `bus-write-inflight` / `-requests` | writes, from the address beat until the response |
+| 28 | `bus-ar-stalls` | cycles with a read address waiting to be accepted |
+| 29 | `bus-single-waits` | a single-transfer request waiting on the bus |
+| 30 | `sdram-full-waits` | a CPU request waiting because the SDRAM queue is full |
+| 31 | `sdram-lcd-waits` | a CPU request waiting while the LCD DMA holds the SDRAM |
+
+Counters 30 and 31 are driven by the FPGA SDRAM logic. The simulation top ties them to zero.

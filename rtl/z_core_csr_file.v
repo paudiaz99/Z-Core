@@ -103,6 +103,8 @@ module z_core_csr_file #(
     // ============================================
     input  wire                 pipeline_flush_pulse,  // Pulse when pipeline flush
 
+    input  wire [5+3*18-1:0]    perf_mem_inc,
+
     // ============================================
     // CSR Outputs (directly used by control unit)
     // ============================================
@@ -301,6 +303,23 @@ module z_core_csr_file #(
     reg [63:0] uhpmcounter10_r;
     reg [63:0] uhpmcounter11_r;
     reg [63:0] uhpmcounter12_r;
+    reg [63:0] mem_ctr [13:31];
+
+    wire        mem_ctr_sel = (csr_addr[11:8] == 4'hB || csr_addr[11:8] == 4'hC) &&
+                              csr_addr[6:5] == 2'b00 && csr_addr[4:0] >= 5'd13;
+    wire [63:0] mem_ctr_val = mem_ctr[csr_addr[4:0]];
+    wire [31:0] mem_ctr_rd  = csr_addr[7] ? mem_ctr_val[63:32] : mem_ctr_val[31:0];
+    integer     mem_i;
+    always @(posedge clk) begin
+        if (~rstn) begin
+            for (mem_i = 13; mem_i < 32; mem_i = mem_i + 1)
+                mem_ctr[mem_i] <= 64'h0;
+        end else begin
+            mem_ctr[13] <= mem_ctr[13] + perf_mem_inc[4:0];
+            for (mem_i = 14; mem_i < 32; mem_i = mem_i + 1)
+                mem_ctr[mem_i] <= mem_ctr[mem_i] + perf_mem_inc[5+3*(mem_i-14) +: 3];
+        end
+    end
 
 
     // =========================================================================
@@ -417,7 +436,7 @@ module z_core_csr_file #(
             12'hfeb: csr_read_data = uhpmcounter11_r[63:32];
             12'hfcc: csr_read_data = uhpmcounter12_r[31:0];
             12'hfec: csr_read_data = uhpmcounter12_r[63:32];
-            default:        csr_read_data = 32'h0;
+            default:        csr_read_data = mem_ctr_sel ? mem_ctr_rd : 32'h0;
         endcase
     end
 

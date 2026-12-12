@@ -14,3 +14,25 @@ __pycache__/
 
 .DS_Store
 .vscode
+.claude/
+# Simulation outputs
+*.vvp
+*.o
+*.elf
+*.bin
+*.hex
+*.sof
+a.out
+tb/regression_*.out
+tb/logs/
+
+# tb/ in the repository is only the .v and .sv testbenches.
+# Runners, assembly, headers and the local Makefile stay on disk.
+tb/*
+!tb/*.v
+!tb/*.sv
+
+# Local working notes and measurement receipts
+doc/plans/
+doc/specs/
+.superpowers/

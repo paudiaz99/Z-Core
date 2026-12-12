@@ -44,6 +44,61 @@ This document describes the verification strategy, test coverage, and results fo
 
 ## Test Suites
 
+### Cache Hierarchy (line caches, burst bus, prefetch)
+
+`make -f ../tb/Makefile regression-cache SIM=iverilog` (from `sim/`) runs every
+self-contained bench, checks each log for failure markers, runs the
+data-cache and MSHR counter programs and a short random memory stress, and
+runs `z_core_control_u_tb` again with next-line prefetch disabled
+(`+define+NO_IPREFETCH`) and with blocking misses (`+define+NO_MSHR`).
+
+| Bench | Covers |
+|-------|--------|
+| `axi_burst_tb.sv` | master + interconnect + RAM: 4-cycle single transfers, 4-beat read/write bursts (one AR/AW, LAST on the last beat), 200 bursts under random R/W/B stalls; posted line writes (faster than non-posted, two outstanding under B stalls, data and read-after-write correct, writes to another slave wait for every posted B, a non-posted write returns after its own B) |
+| `z_core_instr_cache_tb.sv` | 1- and 2-way I-cache: fill visibility only after the last beat, victim invalidated from the first beat, write bypass, invalidate (also cancelling an in-flight install), probe port, LRU |
+| `z_core_data_cache_tb.sv` | line D-cache driven like the core: refill, store-miss merge, clean eviction, LRU, write-buffer forward install, clean walker; 3000 random accesses with random bus gaps and buffer-full, checked against a reference memory |
+| `z_core_iprefetch_tb.sv` | prefetch requester: request/withdraw/replace/cancel/enable, probe timing |
+| `z_core_geometry_tb.sv` | default parameters give 32 KiB two-way caches with 16-byte lines; line fills are single bursts |
+| `perf_counter_checks.svh` (in `z_core_control_u_tb`) | memory-system counters 13-31: an independent monitor rebuilds the bus counters from the CPU's AXI handshakes (read in flight from AR to its last beat, write from AW to its B, split by ID and source) and the other counters from the events they describe; before every reset all 19 counters must match exactly (about 140 tests, also with the MSHR and prefetch disabled); a CSR program reads them through `mhpmcounter`, `mhpmcounterh` and the `hpmcounter` alias; posted drains with the B channel held |
+| `axi_burst_tb.sv` (counter taps) | the master's in-flight write count and single-read busy flag equal the bus-derived values on every cycle, including two overlapping posted writes; one start per AR/AW |
+| `cache_hierarchy_tests.svh` (in `z_core_control_u_tb`) | Tests 88-102: I-line bursts, flush and interrupt during a fill, RVC straddling lines, D-line spatial locality, dirty eviction and immediate reload at every offset, store to a buffered line (forwarded from the write buffer), sub-word accesses, AMO/LR/SC, two-way no-thrash, prefetch over DIV-bound code, prefetch at the end of cacheable memory, data priority over prefetch, fetch catching up with a prefetch |
+| `z_core_mshr_tb.sv` | line-merged MSHR alone: load merging and slot limits, store bytes surviving bus beats, store WAR wait, out-of-order completion and stale tags, installer selection and freeing, read candidate and grant |
+| `z_core_memstress_tb.sv` + `run-memstress.py` | random programs (loads, stores of every width, line bursts, store-then-load, load-then-store, copies) over a region four times a small D-cache with hot sets, random delays on every AXI channel (register slices), register and memory checksums against a Python model; built with `Z_CORE_SIM_ASSERT` so the MSHR and core assertions run; default, `NO_MSHR` and `NO_IPREFETCH` builds |
+| `z_core_wb_fetch_order_tb.sv` | single-port ordering between write-buffer issue and an uncached fetch; a cacheable (queued) fetch leaves the single port to the buffer and waits while a drain is launched |
+
+Bench helpers read memory architecturally through `tb/dcache_probe.svh`
+(D-cache line, then newest write-buffer line, then RAM).
+
+### Return Address Stack
+
+`z_core_branch_pred_tb.sv` checks the 16-entry RAS directly: nested LIFO order,
+circular overflow retaining the newest 16 entries, underflow and BTB fallback,
+coroutine pop/push, same-cycle resolve forwarding, reset, BTB aliases and return
+tag replacement. Calls and returns must leave the global branch history intact.
+
+`z_core_ras_tb.sv` runs full-core programs covering a shared return site called
+from multiple PCs, nested `x1`/`x5` calls, mixed 16/32-bit link addresses, both
+orientations of the JALR hint table, same-link push-only calls, coroutine
+pop/push, delayed uncached loads holding calls in EX, and wrong-path squash.
+It checks architectural results, balanced push/pop counts, and successful RAS
+predictions that override stale BTB targets.
+
+The main `z_core_control_u_tb.sv` suite also includes Tests 79–87 for shared
+return targets, nested alternate-link calls, both JALR coroutine orientations,
+20 nested calls overflowing the 16-entry stack, underflow and non-link jumps,
+reset with outstanding calls and trained return tags, calls stalled behind
+MMIO loads, wrong-path calls, and handler calls across ECALL/MRET. The overflow
+test checks all 16 retained addresses at the deepest frame. The trap test
+checks that a jump killed by trap entry cannot update the RAS.
+
+Run the main suite from `tb/` with
+`make run SIM=iverilog TB_FILE=z_core_control_u_tb.sv`.
+
+Run either suite from `sim/` with
+`make -f ../tb/Makefile run SIM=iverilog TB_FILE=z_core_ras_tb.sv`
+(substitute `z_core_branch_pred_tb.sv` for the predictor unit test). Both suites
+are included in `make -f ../tb/Makefile regression-rvc SIM=iverilog`.
+
 ### Test 1: Arithmetic Operations
 **Purpose:** Verify basic integer arithmetic
 
@@ -303,14 +358,11 @@ Tests three forwarding scenarios:
 - Runs multiple short loops designed to remain in a small hot working set.
 - Verifies final register/memory results and prints cache performance counters.
 
-## Test 25: I-Cache Conflict Miss Thrash (Direct-Mapped)
-**Purpose:** Stress the instruction cache’s **direct-mapped** behavior by alternating execution between two hot code regions that intentionally **alias** to the same cache indices (separated by `0x400` bytes).
+## Test 25: I-Cache Set Conflict
+**Purpose:** Run two small blocks of code 0x400 bytes apart. In this testbench they fall in the same cache set. The test checks that both loops still finish with the right totals.
 
-- Validates that control flow remains correct under heavy conflict misses (correctness first).
-- Helps catch tag/index or valid-bit corner cases that don’t show up in pure-locality loops.
-
-## Test 26: I-Cache Conflict Miss Thrash (Direct-Mapped)
-**Purpose:** Squeezee the pipeline as much as possible by exploiting instruction locallity. This locallity enables a throughput of one intruction per cycle.
+## Test 26: Pipeline Throughput
+**Purpose:** Keep the whole loop inside the instruction cache. After the first pass the fetches hit, so the pipeline can retire about one instruction per cycle.
 
 ## Test 27: Correctness of Timer
 **Purpose:** Verify the correctness of the timer module. Controls timer overflow and underflow.
@@ -547,14 +599,30 @@ Key signals to observe in GTKWave:
 
 ## RISCOF Compliance
 
-Z-Core has passed all **official RISCOF architectural tests** for the **RV32IM** ISA.
+The 2026-11 cache upgrade runs 182 selected architectural tests: **145 pass,
+37 baseline failures** (29 unsupported PMP tests and eight alignment
+expectations incompatible with the enabled C extension). The first-five
+feature build introduces no new failures. The final production MSHR rerun also passed 145 tests with the same 37 baseline failures,
+and so did the 2026-11-28 runs with the bus router, AXI IDs, line-fill buffer and posted writes,
+and the 2026-11-29 run with the line-merged MSHR (deferred store misses, store forwarding from the write buffer, overlapped I-side reads);
+see [cache upgrade results](plans/2026-11-14-cache-hierarchy-results.md) for
+configuration, limits and report locations. Earlier 109-test RV32IM reports
+used a different suite/configuration.
 
-| Test Suite | Status | Tests |
-|------------|--------|-------|
-| **RV32IM Base Integer (I)** | <font color="green">All Passed</font> | 48 |
-| **RV32M Multiply/Divide (M)** | <font color="green">All Passed</font> | 45 |
-| **Zicsr (Privilege)** | <font color="green">All Passed</font> | 16 |
-| **Total Compliance Tests** | <font color="green">All Passed</font> | 109 |
+The main `regression-cache` gate includes the big control bench with MSHRs
+enabled, with prefetch disabled, and with blocking loads selected. Directed
+MSHR checks cover capacity, merged fills, RAW/WAW, subword loads, hit under
+miss, store misses under load misses, a store waiting behind an older load of
+its line, uncached and misaligned store barriers, write-back overlap, fences,
+atomics, traps and interrupts, and check that four misses are outstanding
+together with at least two line reads on the bus at once. Separate
+finite programs verify identical retirement/request totals in both modes,
+including a cached load held behind DIV. Run from `sim/`:
+
+```bash
+ulimit -v 6000000
+IVERILOG_DUMPER=none timeout 1800s make -s -f ../tb/Makefile regression-cache SIM=iverilog
+```
 
 ### Extended Coverage Tests
 
@@ -564,7 +632,7 @@ In addition to the official RISCOF tests, Z-Core has been validated with **45 ex
 |------------|--------|
 | **Generated RV32IM Tests** | <font color="green">All Passed</font> |
 
-> **Note**: The RISCOF verification infrastructure is maintained in a separate `riscof/` directory (not included in the main repository). See the RISCOF directory's README for setup and usage instructions.
+> **Note**: The RISCOF verification infrastructure is maintained in the local `riscof/` directory. See its README for setup and usage instructions.
 
 ## Future Verification Plans
 

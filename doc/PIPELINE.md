@@ -2,7 +2,33 @@
 
 ## Overview
 
-The Z-Core implements a **5-stage in-order stalling pipeline** for the RV32IM instruction set. This document describes the complete pipeline architecture, data flow, hazard handling, memory interface, and implementation details.
+The Z-Core implements a **5-stage pipeline with in-order issue** for the RV32IM instruction set. Independent instructions can complete while older cacheable load and store misses wait in a four-line MSHR. This document describes the pipeline architecture, data flow, hazard handling, memory interface, and implementation details.
+
+### Deferred misses
+
+With `MSHR_EN=1` (default), a plain cached load or store miss leaves MEM and
+merges into its line's MSHR entry, or takes one of four free entries. A load
+records its destination, width, fetch attribution and privilege in one of
+the entry's four load slots; a store writes its bytes into the entry and
+retires. Each entry has its own AXI read, so up to four line reads are in
+flight on the bus, alongside a demand instruction fetch and a prefetch (see
+[CACHE.md](CACHE.md)).
+
+The scoreboard blocks instructions that read a pending register, including
+branch and JALR operands. Independent ALUs and cache hits can continue. A
+younger write to the same destination supersedes an older load's eventual
+register write, while the older load still retires once. Loads complete out
+of order once their line arrives, sharing the register-file port with normal
+WB. A store into a line with older pending loads waits until they complete.
+
+LR/SC/AMO, uncached memory, CSR operations, fences, synchronous traps,
+interrupt entry and MRET serialize with pending misses. A load or store that
+reaches EX while misses are pending is held one cycle so its PMA/alignment
+check is registered before it can pass; this keeps the ALU address out of
+the stall-to-fetch path. The FPGA FENCE.I
+clean walker starts after the queue drains. `MSHR_EN=0` retains the blocking
+load and store path. Either mode consumes a MEM instruction only once when it drains
+to WB while a younger DIV holds EX, avoiding repeated retirement.
 
 ---
 
@@ -26,18 +52,15 @@ graph LR
 
 | Stage | Function | Key Operations | Latency |
 |-------|----------|----------------|---------|
-| **IF** | Instruction Fetch | Read instruction via AXI-Lite, manage PC, handle fetch buffer | 10-11 cycles (AXI) |
+| **IF** | Instruction Fetch | Read the instruction cache, manage PC, handle the fetch buffer | 1 cycle on a hit |
 | **ID** | Instruction Decode | Decode opcode, read register file, generate immediates, detect hazards | 1 cycle |
 | **EX** | Execute | ALU operations, branch condition evaluation, target calculation | 1 cycle |
-| **MEM** | Memory Access | Load/Store via AXI-Lite, byte/halfword extraction | 10-11 cycles (AXI) |
+| **MEM** | Memory Access | Load or store through the data cache | 1 cycle on a hit |
 | **WB** | Writeback | Write results to register file | 1 cycle |
 
 ---
 
 ## Detailed Stage Architecture
-
-> [!IMPORTANT]
-> Some of the diagrams may not be up to date with the current implementation and the instruction cache.
 
 ### IF Stage (Instruction Fetch)
 
@@ -69,6 +92,41 @@ graph TD
 | `fetch_pc` | PC value for current fetch (captured at start) |
 | `fetch_buffer_valid` | Fetch buffer contains valid instruction |
 | `if_id_valid` | IF/ID register contains valid instruction |
+
+### Return Address Prediction
+
+`z_core_branch_pred` contains a 16-entry circular return address stack (RAS).
+On a BTB hit tagged as a return, a nonempty RAS overrides the stored BTB target.
+Cold return sites still require BTB training; empty-stack returns use the last
+resolved BTB target.
+
+The core derives stack operations from the [RISC-V implicit call/return hints](https://docs.riscv.org/reference/isa/unpriv/rv32.html):
+
+| Instruction / operands | RAS operation |
+|------------------------|---------------|
+| JAL with `rd=x1` or `rd=x5` | Push |
+| JAL with another destination | None |
+| JALR with non-link `rd` and non-link `rs1` | None |
+| JALR with link `rd` and non-link `rs1` | Push |
+| JALR with non-link `rd` and link `rs1` | Pop |
+| JALR with the same link register in `rd` and `rs1` | Push |
+| JALR with different link registers in `rd` and `rs1` | Pop, then push |
+
+Here, a link register is `x1` or `x5`. Decompressed instructions use the same
+rules: C.JAL and C.JALR push `PC+2`, while 32-bit calls push `PC+4`, including
+calls starting at a halfword boundary. C.JR through a link register pops.
+
+Updates occur once when a valid, non-killed jump advances out of EX. Stalled
+jumps and squashed instructions do not update the stack. A resolving call or
+return forwards its stack effect to the fetch prediction in the same cycle.
+The RAS is non-speculative, so it needs no rollback on a branch flush. Closely
+spaced calls/returns still awaiting EX can reduce prediction accuracy; the
+existing target comparison and pipeline redirect recover any misprediction.
+
+The stack retains the newest 16 addresses on overflow and ignores pops when
+empty. A pop/push replaces the top entry, or creates one entry if empty. Reset
+empties the stack and invalidates the BTB return tags. Trap entry and MRET do
+not themselves push or pop; calls and returns in handlers follow the same rules.
 
 ### ID Stage (Instruction Decode)
 
@@ -321,41 +379,9 @@ sequenceDiagram
 
 ### Unified Memory Arbiter
 
-The pipeline uses a single AXI-Lite master for both instruction fetch and data access:
+The pipeline uses a single AXI master (AXI4 subset with IDs) for instruction fetch, prefetch and data access. Cacheable line reads are queued reads with their own ARIDs: demand fetch (1), prefetch (2) and one per MSHR entry (4-7), arbitrated in that order of priority, so instruction fetches overlap data line reads. The single-transaction port carries one request at a time (uncached fetch, uncached access, blocking refill with `MSHR_EN=0`, write-buffer drain), and write-buffer drains are posted (the next drain starts while earlier B responses are outstanding). Reads and writes never overlap on the bus. Cache fills and write-backs are 4-beat INCR line bursts; uncached accesses are single transfers. A burst in flight is never aborted. See [CACHE.md](CACHE.md) for the bus rules.
 
-```mermaid
-graph TD
-    subgraph "Memory Arbiter"
-        direction TB
-        FETCH[Fetch Request] --> |Priority 2| ARB{Arbiter}
-        DATA[Load/Store Request] --> |Priority 1| ARB
-    end
-    
-    ARB --> AXI[AXI-Lite Master]
-    AXI --> INTERCONNECT[AXI Interconnect]
-    
-    INTERCONNECT --> RAM[RAM]
-    INTERCONNECT --> UART[UART]
-    INTERCONNECT --> GPIO[GPIO]
-    INTERCONNECT --> TIMER[TIMER]
-```
-
-**Arbiter Priority:**
-```verilog
-always @* begin
-    if (mem_op_pending && !mem_ready) begin
-        // Data access has priority
-        mem_req = 1; mem_addr = ex_mem_alu_result;
-    end else if (fetch_wait && !mem_ready) begin
-        // Instruction fetch
-        mem_req = 1; mem_addr = fetch_pc;
-    end else begin
-        mem_req = 0;
-    end
-end
-```
-
-### AXI-Lite Master State Machine
+### Single-transfer states
 
 ```mermaid
 stateDiagram-v2

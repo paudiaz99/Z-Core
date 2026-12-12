@@ -22,10 +22,13 @@ SOFTWARE.
 
 */
 
-module z_core_alu (
+module z_core_alu #(
+    parameter MUL_EXTERNAL = 0
+) (
     input [31:0] alu_in1,
     input [31:0] alu_in2,
     input [4:0] alu_inst_type,
+    input [63:0] mul_ext_result,
     output [31:0] alu_out,
     output reg alu_branch
 );
@@ -66,13 +69,19 @@ wire [63:0] multiplier_result;
 wire mul_op1_signed = (alu_inst_type == INST_MULH) || (alu_inst_type == INST_MULHSU);
 wire mul_op2_signed = (alu_inst_type == INST_MULH);
 
-z_core_mult_unit mult_unit (
-    .op1(alu_in1),
-    .op2(alu_in2),
-    .op1_signed(mul_op1_signed),
-    .op2_signed(mul_op2_signed),
-    .result(multiplier_result)
-);
+generate
+    if (MUL_EXTERNAL) begin : g_mul_ext
+        assign multiplier_result = mul_ext_result;
+    end else begin : g_mul_int
+        z_core_mult_unit mult_unit (
+            .op1(alu_in1),
+            .op2(alu_in2),
+            .op1_signed(mul_op1_signed),
+            .op2_signed(mul_op2_signed),
+            .result(multiplier_result)
+        );
+    end
+endgenerate
 
 
 // ##################################################

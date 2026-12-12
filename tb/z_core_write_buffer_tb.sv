@@ -309,20 +309,18 @@ initial begin
     enqueue(32'h4104, 32'hbbbb_1111);
     expect_forward(32'h4104, 32'hbbbb_1111, 1'b1, "non-tail newest forwarding");
     dequeue(32'h4100, 32'haaaa_0000);
-    dequeue(32'h4104, 32'hbbbb_0000);
-    dequeue(32'h4108, 32'hcccc_0000);
     dequeue(32'h4104, 32'hbbbb_1111);
-    check(empty_out === 1'b1, "non-tail match appends");
+    dequeue(32'h4108, 32'hcccc_0000);
+    check(empty_out === 1'b1, "non-tail match coalesces in place");
 
     reset_dut();
     enqueue(32'h4200, 32'haaaa_2222);
     enqueue(32'h4204, 32'hbbbb_2222);
     enqueue(32'h4200, 32'hcccc_2222);
     expect_forward(32'h4200, 32'hcccc_2222, 1'b1, "head match newest forwarding");
-    dequeue(32'h4200, 32'haaaa_2222);
-    dequeue(32'h4204, 32'hbbbb_2222);
     dequeue(32'h4200, 32'hcccc_2222);
-    check(empty_out === 1'b1, "head match appends");
+    dequeue(32'h4204, 32'hbbbb_2222);
+    check(empty_out === 1'b1, "head match coalesces in place");
 
     reset_dut();
     for (i = 0; i < ENTRIES; i = i + 1)
@@ -337,16 +335,16 @@ initial begin
     load_check = 1;
     #1;
     check(load_forward_valid_out === 1'b1, "full non-tail lookup valid");
-    check(load_forward_out === 32'h5000_0003, "full non-tail write rejected");
+    check(load_forward_out === 32'hface_0003, "full non-tail write accepted (coalesced)");
     @(posedge clk);
     #1;
     write_enable = 0;
     load_check = 0;
-    check(full_out === 1'b1, "rejected full write keeps occupancy");
+    check(full_out === 1'b1, "coalesced full write keeps occupancy");
 
     for (i = 0; i < ENTRIES; i = i + 1)
-        dequeue(32'h5000 + i * 4, 32'h5000_0000 + i);
-    check(empty_out === 1'b1, "full non-tail write changes nothing");
+        dequeue(32'h5000 + i * 4, (i == 3) ? 32'hface_0003 : 32'h5000_0000 + i);
+    check(empty_out === 1'b1, "full non-tail write drains new data once");
 
     reset_dut();
     for (i = 0; i < ENTRIES; i = i + 1)
@@ -408,10 +406,9 @@ initial begin
         32'hdddd_4404,
         "pop plus non-tail write"
     );
-    dequeue(32'h4404, 32'hbbbb_4404);
-    dequeue(32'h4408, 32'hcccc_4408);
     dequeue(32'h4404, 32'hdddd_4404);
-    check(empty_out === 1'b1, "pop plus non-tail write keeps occupancy");
+    dequeue(32'h4408, 32'hcccc_4408);
+    check(empty_out === 1'b1, "pop plus non-tail write coalesces");
 
     reset_dut();
     enqueue(32'h4500, 32'haaaa_4500);
@@ -448,10 +445,9 @@ initial begin
     dequeue(32'h6114, 32'h6100_0005);
     dequeue(32'h6200, 32'h6200_0000);
     dequeue(32'h6204, 32'h6200_0001);
-    dequeue(32'h6208, 32'h6200_0002);
-    dequeue(32'h620c, 32'h6200_0003);
     dequeue(32'h6208, 32'hbeef_6208);
-    check(empty_out === 1'b1, "wrapped non-tail match appends");
+    dequeue(32'h620c, 32'h6200_0003);
+    check(empty_out === 1'b1, "wrapped non-tail match coalesces");
 
     reset_dut();
     enqueue(32'h7000, 32'haaaa_7000);

@@ -9,11 +9,15 @@ module z_core_fetch_buffer_tb;
     wire cache_hit, valid, compressed, access_fault, demand_miss;
     wire consume=run && valid && !flush;
     wire [31:0] next_pc=pc+(compressed?32'd2:32'd4);
-    z_core_instr_cache #(.CACHE_DEPTH(64)) cache (
-        .clk(clk), .rstn(rstn), .addr_rd(cache_addr), .addr_rd_d(cache_addr_d),
+    wire pred_taken=1'b0;
+    wire [31:0] pred_target=32'b0;
+    z_core_instr_cache #(.SETS(64), .WAYS(1), .LINE_WORDS(1)) cache (
+        .clk(clk), .rstn(rstn), .invalidate(1'b0),
+        .addr_rd(cache_addr), .addr_rd_d(cache_addr_d),
         .data_out(cache_data), .cache_hit(cache_hit), .valid(), .cache_miss(),
-        .wen(preload || fill_valid), .addr_wr(preload?preload_addr:fill_addr),
-        .data_in(preload?preload_data:fill_data)
+        .fill_wen(preload || fill_valid), .fill_addr(preload?preload_addr:fill_addr),
+        .fill_data(preload?preload_data:fill_data), .fill_last(1'b1),
+        .probe_addr(32'b0), .probe_hit()
     );
     z_core_fetch_buffer uut (.*);
     always @(posedge clk) if (rstn) begin
@@ -53,6 +57,7 @@ module z_core_fetch_buffer_tb;
             $dumpfile("z_core_fetch_buffer_tb.vcd"); $dumpvars(0,uut);
         end
         repeat(3) tick(); @(negedge clk); rstn=1;
+        repeat(70) tick();
         seed(0,32'h00930001);
         for(i=1;i<32;i=i+1) seed(i*4,32'h00930010);
         redirect(0); await_valid();

@@ -16,7 +16,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Verilog](https://img.shields.io/badge/HDL-Verilog-blue.svg)](https://en.wikipedia.org/wiki/Verilog)
 ![RISC-V](https://img.shields.io/badge/RISC--V-RV32IMACZicsr-green?logo=riscv)
-[![Compliance](https://img.shields.io/badge/RISCOF-RV32IMZicsr%20Passed-brightgreen.svg)](https://github.com/riscv-software-src/riscof)
+[![Compliance](https://img.shields.io/badge/RISCOF-RV32IMAC%20145%20pass-brightgreen.svg)](https://github.com/riscv-software-src/riscof)
 
 </div>
 
@@ -28,7 +28,7 @@
 - **RV32IMAC+Zicsr Implementation** - Integer, multiply/divide, atomic, compressed, and CSR instructions
 - **M-Mode Trap Handling** - Exceptions (ECALL, EBREAK, Illegal) and Interrupts (Timer, External, Software)
 
-- **AXI4-Lite Interface** - Industry-standard memory bus protocol
+- **Non-blocking memory path** - By having a non-blocking memory path, we can overlap requests and improve bandwidth. This mostly benefits videogames that rely on memory bandwidth and access latency.
 - **Modular Design** - Clean separation of concerns with individual modules
 - **Comprehensive Testbenches** - Automated testing for all components
 - **Well Documented** - Extensive documentation and code comments
@@ -64,67 +64,86 @@
 | **Jump** | `JAL`, `JALR` | Jump and link |
 | **Upper** | `LUI`, `AUIPC` | Upper immediate |
 | **Zicsr** | `CSRRW`, `CSRRS`, `CSRRC`, `CSRRWI`, `CSRRSI`, `CSRRCI` | CSR read-modify-write |
-| **System** | `MRET`, `ECALL`, `EBREAK` | Trap return, environment call, breakpoint |
+| **Atomic** | `LR.W`, `SC.W`, `AMOSWAP.W`, `AMOADD.W`, `AMOAND.W`, `AMOOR.W`, `AMOXOR.W`, `AMOMAX.W`, `AMOMAXU.W`, `AMOMIN.W`, `AMOMINU.W` | A extension |
+| **Compressed** | RV32C | 16-bit forms of the instructions above |
+| **System** | `FENCE`, `FENCE.I`, `MRET`, `ECALL`, `EBREAK` | Memory order, instruction fence, trap return, environment call, breakpoint |
 
 ## Project Structure
 
-```
+```text
 Z-Core/
-├── rtl/                       # RTL source files
-│   ├── z_core_top_model.v     # Top-level SoC
-│   ├── z_core_control_u.v     # Control unit / CPU core
-│   ├── z_core_decoder.v       # Instruction decoder
-│   ├── z_core_reg_file.v      # 32x32-bit register file
-│   ├── z_core_alu.v           # Arithmetic logic unit
-│   ├── z_core_alu_ctrl.v      # ALU control
-│   ├── z_core_mult_tree.v     # Multiplier unit (Tree version)
-│   ├── z_core_mult_synth.v    # Multiplier unit (Synthesis version)
-│   ├── z_core_mult_unit.v     # Multiplier unit top level
-│   ├── z_core_div_unit.v      # Divider unit
-│   ├── z_core_instr_cache.v   # Instruction cache
-│   ├── z_core_data_cache.v    # Data cache
-│   ├── z_core_branch_pred.v   # Branch Predictor
-│   ├── z_core_csr_file.v      # CSR Register File (Zicsr)
-│   ├── axil_interconnect.v    # AXI-Lite Interconnect
-│   ├── axil_master.v          # AXI-Lite Master
-│   ├── axil_uart.v            # UART Module
-│   ├── axil_gpio.v            # GPIO Module
-│   ├── axil_timer.v           # Timer Module
-│   ├── z_core_32b_timer.v     # 32-bit Timer Module
-│   ├── arbiter.v              # AXI-Lite Arbiter
-│   ├── priority_encoder.v     # Priority Encoder Module
-│   ├── axi_mem.v              # AXI-Lite RAM
-│   └── flist.vc               # File list for simulation
-│
-├── tb/                        # Testbenches
-│   ├── questa/                # QuestaSim scripts
-│   │   ├── plot_axi.tcl       # AXI plot script
-│   │   └── sim.tcl            # Simulation script
-│   ├── Makefile               # Makefile for testbenches
-│   ├── z_core_control_u_tb.sv # Full system test
-│   ├── z_core_alu_tb.v        # ALU unit test
-│   ├── z_core_alu_ctrl_tb.v   # ALU control test
-│   ├── z_core_decoder_tb.v    # Decoder test
-│   ├── z_core_reg_file_tb.v   # Register file test
-│   ├── z_core_mult_unit_tb.v  # Multiplier unit test
-│   ├── z_core_div_unit_tb.v   # Divider unit test
-│   ├── axil_gpio_tb.v         # GPIO testbench
-│   ├── axil_timer_tb.sv       # Timer testbench
-│   ├── z_core_instr_cache_tb.sv # Instruction cache testbench
-│   ├── z_core_data_cache_tb.sv  # Data cache testbench
-│   ├── z_core_branch_pred_tb.sv # Branch Predictor testbench
-│   └── z_core_riscof_tb.sv    # RISCOF compliance testbench
-│
-└── doc/                       # Documentation
-    ├── AXI_INTERFACE.md       # AXI protocol details
-    ├── GPIO.md                # GPIO module documentation
-    ├── UART.md                # UART module documentation
-    ├── TIMER.md               # Timer module documentation
-    ├── CACHE.md               # Data Cache and Verification docs
-    ├── Z_CORE_ARCHITECTURE.md # Architecture overview
-    ├── PIPELINE.md            # Pipeline implementation details
-    ├── VERIFICATION.md        # Verification details
-    └── EXCEPTIONS_AND_INTERRUPTS.md # Exception & interrupt handling
+├── rtl/
+│   ├── z_core_top_model.v       # SoC top
+│   ├── z_core_control_u.v       # Pipeline
+│   ├── z_core_decoder.v
+│   ├── z_core_decompressor.v    # C extension
+│   ├── z_core_fetch_buffer.v
+│   ├── z_core_reg_file.v
+│   ├── z_core_alu.v
+│   ├── z_core_alu_ctrl.v
+│   ├── z_core_mult_unit.v
+│   ├── z_core_mult_tree.v
+│   ├── z_core_mult_synth.v
+│   ├── z_core_div_unit.v
+│   ├── z_core_branch_pred.v     # Predictor and return stack
+│   ├── z_core_instr_cache.v
+│   ├── z_core_iprefetch.v
+│   ├── z_core_data_cache.v
+│   ├── z_core_write_buffer.v
+│   ├── z_core_mshr.v
+│   ├── z_core_scoreboard.v
+│   ├── z_core_csr_file.v
+│   ├── z_core_pma.v
+│   ├── z_core_pma_map.vh
+│   ├── axil_master.v            # AXI4 subset master
+│   ├── axil_interconnect.v
+│   ├── axi_mem.v
+│   ├── axil_uart.v
+│   ├── axil_gpio.v
+│   ├── axil_timer.v
+│   ├── z_core_32b_timer.v
+│   ├── arbiter.v
+│   ├── priority_encoder.v
+│   └── flist.vc
+├── tb/
+│   ├── z_core_control_u_tb.sv   # Main core bench
+│   ├── z_core_alu_tb.v
+│   ├── z_core_alu_ctrl_tb.v
+│   ├── z_core_decoder_tb.v
+│   ├── z_core_reg_file_tb.v
+│   ├── tb_mult_unit.v
+│   ├── z_core_div_unit_tb.v
+│   ├── z_core_compressed_tb.sv
+│   ├── z_core_decompressor_tb.sv
+│   ├── z_core_branch_pred_tb.sv
+│   ├── z_core_ras_tb.sv
+│   ├── z_core_trap_tb.sv
+│   ├── z_core_counter_tb.sv
+│   ├── z_core_instr_cache_tb.sv
+│   ├── z_core_data_cache_tb.sv
+│   ├── z_core_fetch_buffer_tb.sv
+│   ├── z_core_iprefetch_tb.sv
+│   ├── z_core_mshr_tb.sv
+│   ├── z_core_geometry_tb.sv
+│   ├── z_core_memstress_tb.sv
+│   ├── z_core_write_buffer_tb.sv
+│   ├── axi_burst_tb.sv
+│   ├── axil_gpio_tb.v
+│   ├── axil_timer_tb.sv
+│   └── z_core_riscof_tb.sv
+├── doc/
+│   ├── Z_CORE_ARCHITECTURE.md
+│   ├── PIPELINE.md
+│   ├── CACHE.md
+│   ├── AXI_INTERFACE.md
+│   ├── VERIFICATION.md
+│   ├── EXCEPTIONS_AND_INTERRUPTS.md
+│   ├── UART.md
+│   ├── GPIO.md
+│   ├── TIMER.md
+│   ├── plans/
+│   └── specs/
+└── LICENSE
 ```
 
 ## Quick Start
@@ -139,7 +158,7 @@ Z-Core/
 
 ```bash
 # Clone the repository
-git clone https://github.com/yourusername/Z-Core.git
+git clone https://github.com/paudiaz99/Z-Core.git
 cd Z-Core
 
 # Create simulation directory
@@ -173,14 +192,14 @@ make -f ../tb/Makefile run SIM=dsim debug=1
 
 ### Compressed ISA regression
 
-From `sim/`, run `make -f ../tb/Makefile regression-rvc SIM=iverilog`. RV32C RISCOF testing is pending.
+From `sim/`, run `make -f ../tb/Makefile regression-rvc SIM=iverilog`. The main control bench below includes the compressed cases. RISCOF on RV32IMAC is 145 passed and 37 failed; those 37 are the same unsupported PMP tests and alignment tests that assume no C extension.
 
 ### Expected Output
 
 ```
   ___________________________________________________________
  |           Z-Core RISC-V Processor Test Suite              |
- |                   RV32I Instruction Set                   |
+ |               RV32IM+Zicsr Instruction Set                |
  |___________________________________________________________|
  
  --- Loading Test 1: Arithmetic Operations ---
@@ -193,17 +212,17 @@ From `sim/`, run `make -f ../tb/Makefile regression-rvc SIM=iverilog`. RV32C RIS
  ___________________________________________________________
 |                    TEST SUMMARY                           |
 |___________________________________________________________|
-|  Total Tests: 319                                         |
-|  Passed:      319                                         |
+|  Total Tests: 1320                                         |
+|  Passed:      1320                                         |
 |  Failed:        0                                         |
 |___________________________________________________________|
 |         ALL TESTS PASSED SUCCESSFULLY                     |
-|  Test Duration: 1053545 ns                                |
-|  Clock Cycles:  105354                                    |
-|  Instructions:  88365                                     |
-|  I$ Hits:       89333                                     |
-|  D$ Hits:       193                                       |
-|  Writes=        332, Reads=        177                    |
+|  Test Duration: 4390926 ns                                |
+|  Clock Cycles:  439092                                    |
+|  Instructions:  166446                                     |
+|  I$ Hits:       166022                                     |
+|  D$ Hits:       500                                       |
+|  Writes=        243, Reads=        170                    |
 |___________________________________________________________|
 
 ```
@@ -240,7 +259,7 @@ The processor has been verified with a comprehensive system-level testbench (`tb
 | UART Loopback | TX→RX data verification |
 | M Extension | MUL, DIV, REM, Forwarding Stress |
 | Stress Tests | RAW hazards, ALU coverage, Nested Loops, Mem Patterns |
-| I-Cache Stress | Locality loops + direct-mapped conflict-miss thrash |
+| I-Cache Stress | Locality loops and two-way conflict misses |
 | D-Cache Stress | Write-back persistence, Way conflicts, Hit storms |
 | Timer | Timer overflow and underflow |
 | External Counter Timer | External counter timer mode |
@@ -250,7 +269,7 @@ The processor has been verified with a comprehensive system-level testbench (`tb
 | IRQ + Branch Pred Loop | Timer IRQ during actively predicted branch loop |
 | Exception at Branch Target | Synchronous exception at mispredicted branch target |
 | MRET Into Branch | MRET return into branch with predictor state |
-| **RISCOF Compliance** | **Official RISC-V RV32IM Architectural Tests** |
+| **RISCOF Compliance** | **RV32IMAC architectural tests: 145 passed, 37 failed (unsupported PMP, and alignment tests that expect no C extension)** |
 
 
 ## Performance
@@ -260,28 +279,31 @@ The processor has been verified with a comprehensive system-level testbench (`tb
 | Pipeline Stages | 5-Stage (IF, ID, EX, MEM, WB) |
 | Throughput | ~1 cycle per instruction (ideal, depends on instruction locality) |
 | Register File | 32 x 32-bit |
-| Memory Interface | AXI4-Lite |
+| Memory Interface | AXI4 subset with IDs: INCR bursts of 1 or 4 beats, up to 4 queued line reads, posted line writes (peripherals AXI4-Lite) |
 | Memory Size | 64KB (configurable) |
-| I-Cache Size | 256 Entries (configurable) |
-| D-Cache Size | 2-way associative, 1024 Entries (configurable) |
+| I-Cache | 32 KiB, 2-way, 16-byte lines filled by one burst, next-line prefetch |
+| D-Cache | 32 KiB, 2-way, 16-byte lines, write-back / write-allocate, LRU |
+| Write Buffer | 8 entries, one 16-byte line each, drained as one 4-beat burst |
+| MSHR | 4 line entries × 4 load slots; store misses overlapped; I-side queued reads; register scoreboard |
 
 ## Performance Monitoring
 
-Z-Core includes a basic hardware performance-monitoring facility. The **mcycle** CSR counts the number of clock cycles executed by the processor core on which the hart is running. The **minstret** CSR counts the number of instructions the hart has retired. Additionally, Z-Core has nine additional performance counters accessible through **mhpmcountert3–mhpmcounter11**. For a deep performance analysis of the Z-Core, you can visit the following post on my website: https://paudiazcuesta.com/posts/z-core-performance/. I dive into the performance of the Z-Core design using DOOM, STREAM and CoreMark/MHz as main benchmarks.
+Z-Core includes a basic hardware performance-monitoring facility. The **mcycle** CSR counts the number of clock cycles executed by the processor core on which the hart is running. The **minstret** CSR counts the number of instructions the hart has retired. Additionally, Z-Core has performance counters **mhpmcounter3–mhpmcounter11**, and memory-system counters **mhpmcounter13–mhpmcounter31** (see [CACHE.md](doc/CACHE.md)). For a deep performance analysis of the Z-Core, you can visit the following post on my website: https://paudiazcuesta.com/posts/z-core-performance/. I dive into the performance of the Z-Core design using DOOM, STREAM and CoreMark/MHz as main benchmarks.
 
 | Counter Name | Event |
 |--------------|-------|
 | mcycle | Clock Cycles |
 | minstret | Retired Instructions |
-| mhpmcountert3 | Instruction Cache Hits |
-| mhpmcountert4 | Data Cache Hits |
-| mhpmcountert5 | Load Requests (every load, cache hit or miss, cached or uncached) |
-| mhpmcountert6 | Store Requests (every store, cache hit or miss, cached or uncached) |
-| mhpmcountert7 | Branch Misspredictions |
-| mhpmcountert8 | Pipeline flushes |
-| mhpmcountert9 | Instruction Cache Misses |
-| mhpmcountert10 | Memory Instruction Fetches |
-| mhpmcountert11 | Uncached Data Accesses |
+| mhpmcounter3 | Instruction Cache Hits |
+| mhpmcounter4 | Data Cache Hits |
+| mhpmcounter5 | Load Requests (every load, cache hit or miss, cached or uncached) |
+| mhpmcounter6 | Store Requests (every store, cache hit or miss, cached or uncached) |
+| mhpmcounter7 | Branch Mispredictions |
+| mhpmcounter8 | Pipeline flushes |
+| mhpmcounter9 | Instruction Cache Misses (retired instruction consumed in the cycle its demanded word arrived from memory; later words of the same line streaming in count as hits) |
+| mhpmcounter10 | Memory Instruction Fetches (one per demand I-side bus transaction; prefetches are not counted) |
+| mhpmcounter11 | Uncached Data Accesses |
+| mhpmcounter12 | Data Cache Misses |
 
 Data cache rates are derived from these counters. Every load and store contributes exactly
 one event to `mhpmcounter5` or `mhpmcounter6`, and `mhpmcounter4` counts hits for loads and
@@ -303,11 +325,13 @@ The processor is parameterizable through top-level parameters:
 
 ```verilog
 module z_core_top #(
-    parameter DATA_WIDTH = 32,      // Data bus width
-    parameter ADDR_WIDTH = 32,      // Address bus width
-    parameter MEM_ADDR_WIDTH = 16,  // Memory size (2^16 = 64KB)
-    parameter PIPELINE_OUTPUT = 0   // Memory pipeline stage
-    parameter CACHE_DEPTH = 256      // Cache size (2^8 = 256 entries)
+    parameter DATA_WIDTH = 32,
+    parameter ADDR_WIDTH = 32,
+    parameter MEM_ADDR_WIDTH = 16,      // 64KB memory
+    parameter INST_CACHE_DEPTH = 4096,  // words per I-cache way
+    parameter DATA_CACHE_DEPTH = 4096,  // words per D-cache way
+    parameter N_GPIO = 64,
+    parameter PIPELINE_OUTPUT = 0
 )(
     input wire clk,
     input wire rstn
@@ -319,8 +343,9 @@ module z_core_top #(
 Detailed documentation is available in the `doc/` directory:
 
 - **[Architecture](doc/Z_CORE_ARCHITECTURE.md)** - Detailed architecture overview
-- **[AXI Interface](doc/AXI_INTERFACE.md)** - Complete AXI-Lite protocol documentation
+- **[AXI Interface](doc/AXI_INTERFACE.md)** - AXI4 subset used for memory, AXI4-Lite peripherals
 - **[Pipeline](doc/PIPELINE.md)** - Pipeline implementation details
+- **[Cache](doc/CACHE.md)** - Caches, prefetch, write buffer and MSHR
 - **[GPIO](doc/GPIO.md)** - Bidirectional GPIO module
 - **[UART](doc/UART.md)** - Serial UART module
 - **[Timer](doc/TIMER.md)** - Serial Timer module
@@ -336,7 +361,7 @@ Detailed documentation is available in the `doc/` directory:
 - [x] Pipelining for improved throughput
 - [x] FPGA synthesis and validation **[Z-Core-FPGA repository](https://github.com/paudiaz99/Z-Core-FPGA)** 
 - [x] M extension (multiply/divide)
-- [x] Instruction cache (simple direct-mapped, 1-word lines)
+- [x] Instruction cache (2-way, 16-byte lines, burst fill, next-line prefetch)
 - [x] **Timer**
 - [x] **Branch prediction**
 - [x] **Interrupt support**
@@ -348,10 +373,10 @@ Detailed documentation is available in the `doc/` directory:
 - [x] **RISC-V A extension (atomic instructions)**
 - [x] **RISC-V C extension (compressed instructions; testbench verified)**
 - [x] **Boot Linux on Z-Core**
-- [ ] Return Address Stack
-- [ ] Write coalescing in the write buffer
-- [ ] Migration from AXI4-Lite to AXI4 bus
-- [ ] Non-blocking data cache
+- [x] Return Address Stack
+- [x] Write coalescing in the write buffer
+- [x] **AXI4 bus subset (INCR line bursts for cache fills and write-backs)**
+- [x] Non-blocking data cache (line-merged MSHR, overlapped store misses, I-side queued reads)
 - [ ] Simple stride prefetcher
 - [ ] RISC-V V extension (vector instructions)
 - [ ] Dual Issue superscalar
@@ -366,7 +391,7 @@ Contributions are welcome. Please feel free to submit a Pull Request.
 ### Possible Contributions
 
 - Any feature in the roadmap.
-- AXI4 interface for memory, replacing the current AXI4-Lite interface.
+- More of the AXI4 protocol beyond the current line-burst subset.
 - Extensive verification of corner cases and error handling. UVM Verification is welcomed.
 - Any cool feature you can think of!:D
 

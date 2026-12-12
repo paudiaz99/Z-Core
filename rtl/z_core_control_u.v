@@ -32,36 +32,48 @@ module z_core_control_u #(
     parameter ADDR_WIDTH = 32,
     parameter STRB_WIDTH = (DATA_WIDTH/8),
     parameter INST_CACHE_DEPTH = 4096,
-    parameter DATA_CACHE_DEPTH = 4096
+    parameter DATA_CACHE_DEPTH = 4096,
+    parameter IPREFETCH_EN = 1,
+    parameter MSHR_EN = 1
 )(
     input  wire                   clk,
     input  wire                   rstn,
 
-    // AXI-Lite Master Interface
+    output wire [2:0]             m_axil_awid,
     output wire [ADDR_WIDTH-1:0]  m_axil_awaddr,
     output wire [2:0]             m_axil_awprot,
+    output wire [7:0]             m_axil_awlen,
     output wire                   m_axil_awvalid,
     input  wire                   m_axil_awready,
     output wire [DATA_WIDTH-1:0]  m_axil_wdata,
     output wire [STRB_WIDTH-1:0]  m_axil_wstrb,
+    output wire                   m_axil_wlast,
     output wire                   m_axil_wvalid,
     input  wire                   m_axil_wready,
+    input  wire [2:0]             m_axil_bid,
     input  wire [1:0]             m_axil_bresp,
     input  wire                   m_axil_bvalid,
     output wire                   m_axil_bready,
+    output wire [2:0]             m_axil_arid,
     output wire [ADDR_WIDTH-1:0]  m_axil_araddr,
     output wire [2:0]             m_axil_arprot,
+    output wire [7:0]             m_axil_arlen,
     output wire                   m_axil_arvalid,
     input  wire                   m_axil_arready,
+    input  wire [2:0]             m_axil_rid,
     input  wire [DATA_WIDTH-1:0]  m_axil_rdata,
     input  wire [1:0]             m_axil_rresp,
+    input  wire                   m_axil_rlast,
     input  wire                   m_axil_rvalid,
     output wire                   m_axil_rready,
 
     // External Interrupt Inputs
     input  wire                   meip,    // Machine External Interrupt Pending
     input  wire                   mtip,    // Machine Timer Interrupt Pending
-    input  wire                   msip     // Machine Software Interrupt Pending
+    input  wire                   msip,    // Machine Software Interrupt Pending
+
+    input  wire                   perf_sd_full,
+    input  wire                   perf_sd_lcd
 );
 
 // **************************************************
@@ -90,7 +102,9 @@ localparam FENCE_INST  = 7'b0001111;  // FENCE
 reg  [ADDR_WIDTH-1:0] mem_addr;
 wire [DATA_WIDTH-1:0] mem_rdata;
 wire                  mem_ready;
+wire                  mem_busy_m;
 wire                  mem_busy;
+wire                  mem_wr_out;
 
 // mem_addr is reg (defined at top), driven by arbiter
 reg                   mem_wen_comb;
@@ -102,6 +116,30 @@ reg  [STRB_WIDTH-1:0] mem_wstrb_r;
 wire mem_req = mem_req_comb;
 wire mem_wen = mem_wen_comb;
 
+reg                   mem_burst_r;
+reg  [4*DATA_WIDTH-1:0] mem_wline_r;
+wire                  mem_rvalid;
+wire [1:0]            mem_rbeat;
+
+wire                  q_req_m, q_gnt_m;
+wire [2:0]            q_id_m;
+wire [ADDR_WIDTH-1:0] q_addr_m;
+wire                  q_rvalid_m, q_rlast_m;
+wire [2:0]            q_rid_m;
+wire [1:0]            q_rbeat_m;
+wire [7:0]            perf_q_out;
+wire                  lfb_q_req;
+wire [ADDR_WIDTH-1:0] lfb_q_addr;
+wire [1:0]            lfb_q_slot;
+wire                  lfb_q_gnt;
+wire                  lfb_rvalid = q_rvalid_m && q_rid_m[2];
+wire [1:0]            lfb_rslot  = q_rid_m[1:0];
+wire [1:0]            lfb_rbeat  = q_rbeat_m;
+wire                  lfb_rlast  = q_rlast_m;
+
+wire [2:0]            perf_q_cnt, perf_wr_out;
+wire                  perf_rd_busy, perf_rd_start, perf_wr_start, perf_wait;
+
 axil_master #(
     .DATA_WIDTH(DATA_WIDTH),
     .ADDR_WIDTH(ADDR_WIDTH),
@@ -111,29 +149,58 @@ axil_master #(
     .rstn(rstn),
     .mem_req(mem_req),
     .mem_wen(mem_wen),
+    .mem_burst(mem_burst_r),
+    .mem_post(mem_op_is_write_buffer_r),
     .mem_addr(mem_addr),
     .mem_wdata(mem_data_out_r),
+    .mem_wline(mem_wline_r),
+    .mem_rvalid(mem_rvalid),
+    .mem_rbeat(mem_rbeat),
     .mem_wstrb(mem_wstrb_r),
     .mem_rdata(mem_rdata),
     .mem_ready(mem_ready),
-    .mem_busy(mem_busy),
+    .mem_busy(mem_busy_m),
+    .mem_wr_out(mem_wr_out),
+    .q_req(q_req_m),
+    .q_addr(q_addr_m),
+    .q_id(q_id_m),
+    .q_gnt(q_gnt_m),
+    .q_rvalid(q_rvalid_m),
+    .q_rid(q_rid_m),
+    .q_rbeat(q_rbeat_m),
+    .q_rlast(q_rlast_m),
+    .perf_q_cnt(perf_q_cnt),
+    .perf_q_out(perf_q_out),
+    .perf_wr_out(perf_wr_out),
+    .perf_rd_busy(perf_rd_busy),
+    .perf_rd_start(perf_rd_start),
+    .perf_wr_start(perf_wr_start),
+    .perf_wait(perf_wait),
+    .m_axil_awid(m_axil_awid),
     .m_axil_awaddr(m_axil_awaddr),
     .m_axil_awprot(m_axil_awprot),
+    .m_axil_awlen(m_axil_awlen),
     .m_axil_awvalid(m_axil_awvalid),
     .m_axil_awready(m_axil_awready),
     .m_axil_wdata(m_axil_wdata),
     .m_axil_wstrb(m_axil_wstrb),
+    .m_axil_wlast(m_axil_wlast),
     .m_axil_wvalid(m_axil_wvalid),
     .m_axil_wready(m_axil_wready),
+    .m_axil_bid(m_axil_bid),
     .m_axil_bresp(m_axil_bresp),
     .m_axil_bvalid(m_axil_bvalid),
     .m_axil_bready(m_axil_bready),
+    .m_axil_arid(m_axil_arid),
     .m_axil_araddr(m_axil_araddr),
     .m_axil_arprot(m_axil_arprot),
+    .m_axil_arlen(m_axil_arlen),
     .m_axil_arvalid(m_axil_arvalid),
     .m_axil_arready(m_axil_arready),
+    .m_axil_rid(m_axil_rid),
     .m_axil_rdata(m_axil_rdata),
     .m_axil_rresp(m_axil_rresp),
+    .m_axil_rlast(m_axil_rlast),
     .m_axil_rvalid(m_axil_rvalid),
     .m_axil_rready(m_axil_rready)
 );
@@ -152,6 +219,7 @@ reg [31:0] fetch_pc; // Aligned word address of the demand fill in progress
 reg mem_op_pending;
 reg mem_op_is_uncached_r;
 reg mem_op_is_write_buffer_r;
+reg mem_op_is_mshr_r;
 reg wb_issue_valid;
 reg [ADDR_WIDTH-1:0] write_buffer_addr_r;
 
@@ -214,6 +282,7 @@ reg [4:0]  ex_mem_rd;
 reg [2:0]  ex_mem_funct3;
 reg        ex_mem_is_load, ex_mem_is_store;
 reg        ex_mem_is_amo, ex_mem_is_rmw;
+reg        ex_mem_is_lr;
 reg [3:0]  ex_mem_amo_op;
 reg        ex_mem_reg_write;
 reg        ex_mem_valid;
@@ -232,6 +301,8 @@ reg [1:0]  mem_wb_alu_result_lo;
 
 wire        data_uncacheable_mem;
 wire [31:0] alu_out;
+wire [31:0] agu_addr;
+wire [31:0] fetch_pc_next;
 wire [31:0] ex_result;
 wire        ex_stall;
 wire        stall;
@@ -260,8 +331,6 @@ wire        amo_stall;
 // ##################################################
 
 wire [31:0] instr_cache_address;
-wire [31:0] instr_cache_data_in;
-wire instr_cache_wen;
 
 wire [31:0] instr_cache_address_d;    // registered: the address presented LAST cycle
 wire [31:0] instr_cache_data_out;
@@ -271,25 +340,49 @@ wire instr_cache_cache_miss;
 
 wire fetch_valid, fetch_compressed, fetch_access_fault, fetch_demand_miss;
 wire [31:0] fetch_raw_inst, fetch_fault_addr, fetch_demand_addr;
-wire fetch_fill_valid = fetch_wait && mem_ready && !fetch_discard && !flush;
-wire cache_hit_q = fetch_valid && !fetch_fill_valid && !fetch_access_fault;
+wire        fetch_line = pma_fetch_pc_cacheable;
+wire [31:0] fetch_line_addr = {fetch_pc[31:4], 4'b0000};
+reg         pf_wait;
+reg  [31:0] pf_line_q;
+reg         fetch_qpend;
+wire        ifill_beat = q_rvalid_m && (q_rid_m == 3'd1 || q_rid_m == 3'd2);
+wire [31:0] ifill_addr = (q_rid_m == 3'd2) ? {pf_line_q[31:4], q_rbeat_m, 2'b00}
+                                           : {fetch_pc[31:4], q_rbeat_m, 2'b00};
+reg         ifill_end_q;
+always @(posedge clk) ifill_end_q <= rstn && ifill_beat && q_rlast_m;
+wire fetch_line_beat = fetch_wait && q_rvalid_m && q_rid_m == 3'd1;
+wire fetch_done = fetch_wait && (fetch_line ? (fetch_line_beat && q_rlast_m) : mem_ready);
+wire pf_done = pf_wait && q_rvalid_m && q_rid_m == 3'd2 && q_rlast_m;
+wire fetch_fill_valid = fetch_line ? (fetch_line_beat && !fetch_discard && !flush)
+                                   : (fetch_wait && mem_ready && !fetch_discard && !flush);
+wire fetch_fill_valid_nf = fetch_line ? (fetch_line_beat && !fetch_discard)
+                                      : (fetch_wait && mem_ready && !fetch_discard);
+wire [31:0] fetch_fill_addr = fetch_line ? ifill_addr : fetch_pc;
+wire fetch_demand_fill = fetch_fill_valid && (!fetch_line || (q_rbeat_m == fetch_pc[3:2]));
+wire cache_hit_q = fetch_valid && !fetch_demand_fill && !fetch_access_fault;
 
-z_core_instr_cache#(
+z_core_instr_cache #(
     .DATA_WIDTH(DATA_WIDTH),
     .ADDR_WIDTH(ADDR_WIDTH),
-    .CACHE_DEPTH(INST_CACHE_DEPTH)
+    .SETS(INST_CACHE_DEPTH / 4),
+    .WAYS(2),
+    .LINE_WORDS(4)
 ) instr_cache (
     .clk(clk),
     .rstn(rstn),
-    .wen(instr_cache_wen), 
+    .invalidate(1'b0),
     .addr_rd(instr_cache_address),
     .addr_rd_d(instr_cache_address_d),
-    .addr_wr(fetch_pc),
-    .data_in(instr_cache_data_in),
     .data_out(instr_cache_data_out),
     .valid(instr_cache_valid),
     .cache_hit(instr_cache_cache_hit),
-    .cache_miss(instr_cache_cache_miss)
+    .cache_miss(instr_cache_cache_miss),
+    .fill_wen(ifill_beat),
+    .fill_addr(ifill_addr),
+    .fill_data(mem_rdata),
+    .fill_last(q_rbeat_m == 2'd3),
+    .probe_addr(pf_probe_addr),
+    .probe_hit(pf_probe_hit)
 );
 
 // ##################################################
@@ -307,55 +400,250 @@ wire [DATA_WIDTH-1:0] data_cache_data_out;
 wire data_cache_cache_hit;
 wire data_cache_dirty_writeback_enabled;
 wire [ADDR_WIDTH-1:0] data_cache_dirty_writeback_addr;
-wire [DATA_WIDTH-1:0] data_cache_dirty_writeback_data;
-wire [3:0] data_cache_dirty_writeback_strb;
+wire [4*DATA_WIDTH-1:0] data_cache_dirty_writeback_line;
 wire data_cache_request_refill;
+wire [ADDR_WIDTH-1:0] data_cache_refill_addr;
+wire data_cache_flush_done;
 
-wire [DATA_WIDTH-1:0] load_forward_out;
+wire [4*DATA_WIDTH-1:0] load_forward_out;
 wire [ADDR_WIDTH-1:0] load_forward_addr_out;
 wire load_forward_valid_out;
 wire [STRB_WIDTH-1:0] load_forward_strb_out;
+wire [DATA_WIDTH-1:0] load_forward_word = load_forward_out[ex_mem_alu_result[3:2]*DATA_WIDTH +: DATA_WIDTH];
 wire full_out;
+wire wb_last_slot;
+wire wb_no_room = full_out || wb_last_slot;
 wire empty_out;
 wire buffer_address_pending;
-wire load_forward_use = ex_mem_is_load && load_forward_valid_out && !data_cache_cache_hit && !full_out;
-wire store_buffer_hazard = ex_mem_is_store && buffer_address_pending && !data_cache_cache_hit;
+wire load_forward_use = normal_cache_cs && ex_mem_is_load && load_forward_valid_out && !data_cache_cache_hit && !wb_no_room;
+wire store_forward_use = normal_cache_cs && ex_mem_is_store && !ex_mem_is_rmw && !ex_mem_is_amo &&
+                         load_forward_valid_out && !data_cache_cache_hit && !wb_no_room;
+wire store_buffer_hazard = normal_cache_cs && ex_mem_is_store && buffer_address_pending && !data_cache_cache_hit &&
+                           !store_forward_use;
 
-assign data_cache_wen = ex_mem_is_store || load_forward_use;
-assign data_cache_cs = ex_mem_valid && (ex_mem_is_load || ex_mem_is_store)
-                       && (!mem_op_pending || mem_op_is_write_buffer_r) && !data_uncacheable_mem;
-assign data_cache_addr = (amo_calc ? ex_mem_alu_result : ex_result) & ~32'b11;
-assign data_cache_refill_complete = mem_op_pending && mem_ready && data_cache_request_refill
-                                    && !mem_op_is_write_buffer_r && !mem_op_is_uncached_r;
+localparam MS_IDLE=0, MS_ACCESS=1, MS_RESTORE=2, MS_LFB=3, MS_INSTALL=4;
+reg  [2:0] mshr_state;
+reg  [1:0] mshr_sel_q;
+wire mshr_empty, mshr_alloc_ready, mshr_svc_valid, mshr_war;
+wire [1:0] mshr_svc_pick;
+wire [4:0] mshr_count;
+wire [2:0] mshr_lines, mshr_data_wait;
+wire [3:0] mshr_alloc_tag, mshr_complete_tag;
+wire [31:0] mshr_svc_addr, mshr_pick_addr, mshr_complete_value;
+wire [127:0] mshr_svc_line;
+wire mshr_svc_dirty;
+wire [4:0] mshr_complete_rd;
+wire mshr_complete_valid, mshr_complete_ready, mshr_complete_write;
+wire mshr_complete_icache_hit, mshr_complete_user;
+wire mshr_rd_req, mshr_cand_wait;
+wire [31:0] mshr_rd_addr;
+wire [1:0] mshr_rd_slot;
+wire mshr_start = (MSHR_EN != 0) && mshr_state == MS_IDLE && mshr_svc_valid && data_cache_flush_done;
+wire mshr_access = mshr_state == MS_ACCESS;
+wire mshr_restore = mshr_state == MS_RESTORE;
+wire mshr_lfb = mshr_state == MS_LFB;
+wire mshr_service_hold = mshr_start || mshr_access || mshr_restore || mshr_lfb;
+wire mshr_wb_hold = (MSHR_EN != 0) && mshr_complete_valid;
+wire mshr_install_hold = mshr_state == MS_INSTALL;
+wire [31:0] mshr_addr_q = mshr_svc_addr;
+wire normal_cache_cs = ex_mem_valid && (ex_mem_is_load || ex_mem_is_store) &&
+                       (!mem_op_pending || mem_op_is_write_buffer_r || mem_op_is_mshr_r) &&
+                       !data_uncacheable_mem && !mshr_service_hold && !mshr_wb_hold && !mshr_install_hold;
+wire mshr_plain_load = (MSHR_EN != 0) && ex_mem_is_load && !ex_mem_is_lr &&
+                       !ex_mem_is_amo && !ex_mem_is_rmw && !data_uncacheable_mem;
+wire mshr_plain_store = (MSHR_EN != 0) && ex_mem_is_store && !ex_mem_is_rmw &&
+                        !ex_mem_is_amo && !data_uncacheable_mem;
+wire mshr_defer_mem = (mshr_plain_load && !load_forward_use) || (mshr_plain_store && !store_forward_use);
+wire mshr_candidate_miss = normal_cache_cs && (mshr_plain_load || mshr_plain_store) &&
+                           !data_cache_cache_hit && !load_forward_valid_out;
+wire mshr_alloc_fire = mshr_candidate_miss && mshr_alloc_ready;
+wire mshr_load_fire  = mshr_alloc_fire && !ex_mem_is_store;
+wire mshr_store_fire = mshr_alloc_fire && ex_mem_is_store;
+wire mshr_pending = (MSHR_EN != 0) && (!mshr_empty || mshr_candidate_miss);
+wire normal_wb_write = mem_wb_valid && mem_wb_reg_write && mem_wb_rd != 0;
+assign mshr_complete_ready = !mem_wb_valid && !mem_wb_retire;
+wire mshr_complete_fire = mshr_complete_valid && mshr_complete_ready;
+wire mshr_war_wait = mshr_war;
+wire mshr_bus_launch = 1'b0;
+wire mshr_rs1_pending, mshr_rs2_pending;
+wire mshr_uses_rs1 = dec_is_r_type || dec_is_i_alu || dec_is_load || dec_is_store ||
+                     dec_is_branch || dec_is_jalr || (dec_is_csr && !dec_funct3[2]);
+wire mshr_uses_rs2 = dec_is_r_type || dec_is_store || dec_is_branch;
+wire mshr_decode_stall = (MSHR_EN != 0) && if_id_valid &&
+                         ((mshr_uses_rs1 && mshr_rs1_pending) || (mshr_uses_rs2 && mshr_rs2_pending));
+wire mshr_ld_bar_now = !pma_data_ex_unused_c || misalign_load || load_access_fault ||
+                       misalign_store || store_access_fault;
+reg  mshr_ld_chk_q, mshr_ld_bar_q;
+wire mshr_barrier_hold = mshr_pending && id_ex_valid &&
+    (id_ex_is_lr || id_ex_is_sc || id_ex_is_amo ||
+     ((id_ex_is_load || id_ex_is_store) && (!mshr_ld_chk_q || mshr_ld_bar_q)) || id_ex_is_csr || id_ex_is_mret ||
+     id_ex_is_ecall || id_ex_is_ebreak || id_ex_is_illegal || id_ex_is_iaf);
+always @(posedge clk) begin
+    if (~rstn) begin
+        mshr_ld_chk_q <= 1'b0;
+        mshr_ld_bar_q <= 1'b0;
+    end else begin
+        mshr_ld_chk_q <= id_ex_valid && (id_ex_is_load || id_ex_is_store) && ex_stall && !trap_enter_r && !mret_in_ex;
+        mshr_ld_bar_q <= mshr_ld_bar_now;
+    end
+end
 
-z_core_data_cache#(
+z_core_mshr mshr (
+    .clk(clk), .rstn(rstn),
+    .alloc_valid(mshr_candidate_miss), .alloc_store(ex_mem_is_store), .alloc_addr(ex_mem_alu_result),
+    .alloc_rd(ex_mem_rd), .alloc_funct3(ex_mem_funct3),
+    .alloc_icache_hit(ex_mem_icache_hit), .alloc_user(perf_ex_mem_user),
+    .alloc_wdata(data_cache_data_in), .alloc_wstrb(data_cache_strb),
+    .alloc_ready(mshr_alloc_ready), .alloc_war(mshr_war), .alloc_tag(mshr_alloc_tag),
+    .rd_req(mshr_rd_req), .rd_addr(mshr_rd_addr), .rd_slot(mshr_rd_slot), .rd_gnt(lfb_q_gnt),
+    .fill_valid(lfb_rvalid), .fill_slot(lfb_rslot), .fill_beat(lfb_rbeat), .fill_last(lfb_rlast),
+    .fill_data(mem_rdata),
+    .svc_valid(mshr_svc_valid), .svc_pick(mshr_svc_pick), .pick_addr(mshr_pick_addr),
+    .svc_sel(mshr_sel_q),
+    .svc_addr(mshr_svc_addr), .svc_line(mshr_svc_line), .svc_dirty(mshr_svc_dirty),
+    .svc_done(mshr_install_hold),
+    .complete_valid(mshr_complete_valid), .complete_ready(mshr_complete_ready),
+    .complete_tag(mshr_complete_tag), .complete_rd(mshr_complete_rd), .complete_value(mshr_complete_value),
+    .complete_icache_hit(mshr_complete_icache_hit), .complete_user(mshr_complete_user),
+    .empty(mshr_empty), .loads(mshr_count), .lines(mshr_lines), .data_wait(mshr_data_wait),
+    .cand_wait(mshr_cand_wait));
+z_core_scoreboard scoreboard (
+    .clk(clk), .rstn(rstn), .set_valid(mshr_load_fire), .set_rd(ex_mem_rd), .set_tag(mshr_alloc_tag),
+    .write_valid(normal_wb_write), .write_rd(mem_wb_rd),
+    .complete_valid(mshr_complete_fire), .complete_rd(mshr_complete_rd), .complete_tag(mshr_complete_tag),
+    .complete_write(mshr_complete_write), .rs1(dec_rs1), .rs2(dec_rs2),
+    .rs1_pending(mshr_rs1_pending), .rs2_pending(mshr_rs2_pending));
+
+always @(posedge clk) begin
+    if (!rstn) begin
+        mshr_state <= MS_IDLE;
+        mshr_sel_q <= 2'd0;
+    end else case (mshr_state)
+        MS_IDLE: if (mshr_start) begin
+            mshr_sel_q <= mshr_svc_pick;
+            mshr_state <= MS_ACCESS;
+        end
+        MS_ACCESS: if (!wb_no_room) mshr_state <= MS_RESTORE;
+        MS_RESTORE: mshr_state <= MS_LFB;
+        MS_LFB: mshr_state <= MS_INSTALL;
+        MS_INSTALL: mshr_state <= MS_IDLE;
+        default: mshr_state <= MS_IDLE;
+    endcase
+end
+
+wire                  wb_probe_hit;
+wire [ADDR_WIDTH-1:0] lfb_probe_addr = mshr_rd_addr;
+assign lfb_q_req  = (MSHR_EN != 0) && mshr_rd_req && !wb_probe_hit &&
+                    !wb_out_valid && !wb_issue_valid && !full_out;
+assign lfb_q_addr = mshr_rd_addr;
+assign lfb_q_slot = mshr_rd_slot;
+assign mem_busy   = mem_busy_m || q_req_m;
+
+`ifdef Z_CORE_SIM_ASSERT
+always @(posedge clk) if (rstn) begin
+    if (mshr_access && data_cache_cache_hit)
+        $display("[FAIL] ASSERTION FAILED core: installer access hit line %h (t=%0t)", mshr_addr_q, $time);
+    if (mshr_access && load_forward_valid_out)
+        $display("[FAIL] ASSERTION FAILED core: installed line %h is in the write buffer (t=%0t)", mshr_addr_q, $time);
+    if (mshr_rd_req && wb_probe_hit)
+        $display("[FAIL] ASSERTION FAILED core: entry line %h is in the write buffer (t=%0t)", mshr_rd_addr, $time);
+    if (data_cache_dirty_writeback_enabled && !write_buffer_inst.write_accepted)
+        $display("[FAIL] ASSERTION FAILED core: write-back of line %h dropped by the full write buffer (t=%0t)",
+                 data_cache_dirty_writeback_addr, $time);
+end
+reg       sa_ifill_open;
+reg [2:0] sa_ifill_id;
+always @(posedge clk) begin
+    if (!rstn) sa_ifill_open <= 1'b0;
+    else if (ifill_beat) begin
+        if (sa_ifill_open && q_rid_m != sa_ifill_id)
+            $display("[FAIL] ASSERTION FAILED core: I-side fills of IDs %0d and %0d interleave (t=%0t)",
+                     sa_ifill_id, q_rid_m, $time);
+        sa_ifill_open <= !q_rlast_m;
+        sa_ifill_id   <= q_rid_m;
+    end
+end
+`endif
+
+reg        perf_rd_i_q;
+reg [58:0] perf_mem_inc;
+always @(posedge clk) begin
+    if (!rstn) begin
+        perf_rd_i_q  <= 1'b0;
+        perf_mem_inc <= 59'b0;
+    end else begin
+        if (perf_rd_start) perf_rd_i_q <= !mem_op_pending;
+        perf_mem_inc <= {
+            {2'b0, perf_sd_lcd},
+            {2'b0, perf_sd_full},
+            {2'b0, perf_wait},
+            {2'b0, m_axil_arvalid && !m_axil_arready},
+            {2'b0, perf_wr_start},
+            perf_wr_out,
+            {2'b0, perf_rd_start && mem_op_pending},
+            {2'b0, perf_rd_busy && !perf_rd_i_q},
+            {2'b0, (perf_rd_start && !mem_op_pending) || idem_q_gnt || pf_grant},
+            {1'b0, {1'b0, perf_q_out[1]} + {1'b0, perf_q_out[2]}} +
+                   {2'b0, perf_rd_busy && perf_rd_i_q},
+            {2'b0, lfb_q_gnt},
+            {2'b0, perf_q_out[4]} + {2'b0, perf_q_out[5]} +
+                   {2'b0, perf_q_out[6]} + {2'b0, perf_q_out[7]},
+            {2'b0, lfb_q_req && !lfb_q_gnt},
+            {2'b0, mshr_cand_wait && !lfb_q_req},
+            {2'b0, mshr_war_wait},
+            mshr_data_wait,
+            mshr_lines,
+            {2'b0, mshr_candidate_miss && !mshr_alloc_ready && !mshr_war},
+            mshr_count
+        };
+    end
+end
+
+assign data_cache_wen = mshr_access ? mshr_svc_dirty : ex_mem_is_store || load_forward_use;
+assign data_cache_cs = mshr_access || normal_cache_cs;
+assign data_cache_addr = mshr_start ? mshr_pick_addr : mshr_restore ? ex_mem_alu_result & ~32'b11 :
+                        (amo_calc ? ex_mem_alu_result : agu_addr) & ~32'b11;
+assign data_cache_refill_complete = (mem_op_pending && mem_ready && data_cache_request_refill
+                                    && !mem_op_is_write_buffer_r && !mem_op_is_uncached_r) ||
+                                    mshr_install_hold;
+
+wire dcache_refill_beat = mem_rvalid && mem_op_pending && !mem_op_is_write_buffer_r && !mem_op_is_uncached_r;
+
+z_core_data_cache #(
     .ADDR_WIDTH(ADDR_WIDTH),
     .DATA_WIDTH(DATA_WIDTH),
-    .CACHE_ENTRIES(DATA_CACHE_DEPTH*2)
+    .SETS(DATA_CACHE_DEPTH / 4),
+    .MSHR_DEFER_EN(MSHR_EN)
 ) data_cache (
     .clk(clk),
     .rstn(rstn),
+    .clean_req(1'b0),
+    .clean_done(),
     .wen(data_cache_wen),
     .cs(data_cache_cs),
+    .defer_miss(!mshr_access && mshr_defer_mem),
     .refill_complete(data_cache_refill_complete),
     .addr(data_cache_addr),
-    .data_in(load_forward_use ? load_forward_out : data_cache_data_in),
-    // Loads must refill the whole word: data_cache_strb carries the access
-    // width, and masking a refill with it would leave the untouched bytes
-    // of the line zeroed. The load result is byte-selected downstream, so
-    // the cache never needs a narrowed strobe for reads.
-    .strb(load_forward_use ? load_forward_strb_out
-                           : (ex_mem_is_store ? data_cache_strb : 4'b1111)),
-    .pipeline_enable((id_ex_valid && (id_ex_is_load || id_ex_is_store) && !ex_stall) || amo_calc),
-    .write_buffer_forward(load_forward_use),
-    .write_buffer_full(full_out),
+    .data_in(data_cache_data_in),
+    .wb_line_in(load_forward_out),
+    .refill_beat_valid(dcache_refill_beat),
+    .refill_line_load(mshr_lfb),
+    .refill_line_data(mshr_svc_line),
+    .refill_beat(mem_rbeat),
+    .refill_data(mem_rdata),
+    .strb(mshr_access ? 4'b0000 : ex_mem_is_store ? data_cache_strb : 4'b1111),
+    .pipeline_enable(mshr_start || mshr_restore || (id_ex_valid && (id_ex_is_load || id_ex_is_store) && !ex_stall) || amo_calc),
+    .write_buffer_forward(mshr_access ? 1'b0 : (load_forward_use || store_forward_use)),
+    .write_buffer_full(wb_no_room),
     .data_out(data_cache_data_out),
     .cache_hit_comb(data_cache_cache_hit),
     .dirty_writeback_enabled(data_cache_dirty_writeback_enabled),
     .dirty_writeback_addr(data_cache_dirty_writeback_addr),
-    .dirty_writeback_data(data_cache_dirty_writeback_data),
-    .dirty_writeback_strb(data_cache_dirty_writeback_strb),
-    .request_refill(data_cache_request_refill)
+    .dirty_writeback_line(data_cache_dirty_writeback_line),
+    .refill_line_out(),
+    .request_refill(data_cache_request_refill),
+    .refill_addr(data_cache_refill_addr),
+    .cache_flush_done(data_cache_flush_done)
 );
 
 // ##################################################
@@ -366,7 +654,6 @@ z_core_data_cache#(
 //   - pma_fetch_dec : PMA on if_id_pc, type=fetch. Drives dec_is_iaf
 //                     (instruction access fault) and instr_cache_wen gate
 //                     (suppress fill of non-cacheable I-fetches).
-//   - pma_data_ex  : PMA on alu_out (data address being formed in EX),
 //                    type=load|store. Drives load/store access faults
 //                    that fire in the same EX trap cycle as misalign.
 //   - pma_data_mem : PMA on ex_mem_alu_result (MEM stage address).
@@ -408,13 +695,12 @@ z_core_pma #(.ADDR_WIDTH(ADDR_WIDTH)) pma_fetch_fill (
     .access_fault(pma_fetch_pc_unused_af)
 );
 
-// ---- Data PMA at EX stage (against alu_out) ----
 wire [1:0] pma_data_ex_acctype = id_ex_is_store ? PMA_ACCESS_STORE : PMA_ACCESS_LOAD;
 wire pma_data_ex_access_fault;
 wire pma_data_ex_unused_c, pma_data_ex_unused_r, pma_data_ex_unused_w, pma_data_ex_unused_x, pma_data_ex_unused_io;
 
 z_core_pma #(.ADDR_WIDTH(ADDR_WIDTH)) pma_data_ex (
-    .addr        (alu_out),
+    .addr        (agu_addr),
     .access_type (pma_data_ex_acctype),
     .cacheable   (pma_data_ex_unused_c),
     .readable    (pma_data_ex_unused_r),
@@ -545,9 +831,9 @@ wire [31:0] rf_rs1_data, rf_rs2_data;
 z_core_reg_file reg_file (
     .clk(clk),
     .reset(~rstn),
-    .rd(mem_wb_rd),
-    .rd_in(mem_wb_fwd_result),
-    .write_enable(mem_wb_valid && mem_wb_reg_write && mem_wb_rd != 5'b0),
+    .rd(mshr_complete_fire ? mshr_complete_rd : mem_wb_rd),
+    .rd_in(mshr_complete_fire ? mshr_complete_value : mem_wb_fwd_result),
+    .write_enable(mshr_complete_fire ? mshr_complete_write : normal_wb_write),
     .rs1(dec_rs1),
     .rs2(dec_rs2),
     .rs1_out(rf_rs1_data),
@@ -572,10 +858,38 @@ wire [31:0] alu_in2 = (id_ex_is_load | id_ex_is_store | id_ex_is_lui |
 
 wire        alu_branch;
 
-z_core_alu alu (
+assign agu_addr = fwd_rs1_data + id_ex_imm;
+
+wire ex_stall_base;
+reg  [32:0] mul_a_q, mul_b_q;
+reg         mul_ready_q;
+wire ex_is_mul   = id_ex_valid && (id_ex_ir[6:0] == 7'b0110011) &&
+                   (id_ex_ir[31:25] == 7'b0000001) && !id_ex_ir[14];
+wire mul_a_sign  = (id_ex_ir[13:12] == 2'b01) || (id_ex_ir[13:12] == 2'b10);
+wire mul_b_sign  = (id_ex_ir[13:12] == 2'b01);
+wire mul_stall   = ex_is_mul && !mul_ready_q;
+wire mul_capture = mul_stall && !ex_stall_base;
+wire signed [65:0] mul_prod = $signed(mul_a_q) * $signed(mul_b_q);
+
+always @(posedge clk) begin
+    if (mul_capture) begin
+        mul_a_q <= {mul_a_sign & alu_in1[31], alu_in1};
+        mul_b_q <= {mul_b_sign & alu_in2[31], alu_in2};
+    end
+end
+
+always @(posedge clk) begin
+    if (!rstn || trap_enter_r || mret_in_ex || !(ex_stall && id_ex_valid))
+        mul_ready_q <= 1'b0;
+    else if (mul_capture)
+        mul_ready_q <= 1'b1;
+end
+
+z_core_alu #(.MUL_EXTERNAL(1)) alu (
     .alu_in1(alu_in1),
     .alu_in2(alu_in2),
     .alu_inst_type(id_ex_alu_op),
+    .mul_ext_result(mul_prod[63:0]),
     .alu_out(alu_out),
     .alu_branch(alu_branch)
 );
@@ -621,7 +935,7 @@ z_core_div_unit div_unit (
 //              DATA FORWARDING
 // ##################################################
 
-wire cpu_mem_complete = mem_op_pending && mem_ready && !mem_op_is_write_buffer_r;
+wire cpu_mem_complete = mem_op_pending && mem_ready && !mem_op_is_write_buffer_r && !mem_op_is_mshr_r;
 wire ex_mem_load_completing = ex_mem_valid && ex_mem_is_load && cpu_mem_complete;
 wire ex_mem_load_in_flight  = ex_mem_is_load && !ex_mem_load_completing;
 wire [31:0] ex_mem_fwd_value = ex_mem_load_completing ? mem_load_data : ex_mem_alu_result;
@@ -656,7 +970,7 @@ always @* begin
     endcase
 end
 
-wire [31:0] load_forward_shifted = load_forward_out >> {ex_mem_alu_result[1:0], 3'b000};
+wire [31:0] load_forward_shifted = load_forward_word >> {ex_mem_alu_result[1:0], 3'b000};
 reg [31:0] load_forward_result;
 always @* begin
     case (ex_mem_funct3)
@@ -664,7 +978,7 @@ always @* begin
         3'b001: load_forward_result = {{16{load_forward_shifted[15]}}, load_forward_shifted[15:0]};
         3'b100: load_forward_result = {24'b0, load_forward_shifted[7:0]};
         3'b101: load_forward_result = {16'b0, load_forward_shifted[15:0]};
-        default: load_forward_result = load_forward_out;
+        default: load_forward_result = load_forward_word;
     endcase
 end
 
@@ -691,7 +1005,7 @@ wire load_use_hazard = id_ex_valid && (id_ex_is_load || id_ex_is_sc || id_ex_is_
      (id_ex_rd == dec_rs2 && dec_rs2 != 5'b0 && (dec_is_r_type || dec_is_store || dec_is_branch)));
 
 // Memory operation in progress - stall whole pipeline  
-wire mem_stall = mem_op_pending && !mem_op_is_write_buffer_r && !mem_ready;
+wire mem_stall = mem_op_pending && !mem_op_is_write_buffer_r && !mem_op_is_mshr_r && !mem_ready;
 
 // System Instruction Detection
 assign dec_is_ecall  = (dec_op == SYSTEM_INST) && (dec_funct3 == 3'b000) && (dec_inst[31:20] == 12'h000);
@@ -707,13 +1021,13 @@ wire misalign_jump   = id_ex_valid && (id_ex_is_jal || id_ex_is_jalr) && jump_ta
 
 // Misaligned load (cause 4): LH/LHU at odd addr, LW at non-4B-aligned addr
 wire misalign_load = id_ex_valid && id_ex_is_load &&
-    ((id_ex_funct3[1:0] == 2'b01 && alu_out[0]  != 1'b0) ||      // LH/LHU
-     (id_ex_funct3[1:0] == 2'b10 && alu_out[1:0] != 2'b00));     // LW
+    ((id_ex_funct3[1:0] == 2'b01 && agu_addr[0]  != 1'b0) ||     // LH/LHU
+     (id_ex_funct3[1:0] == 2'b10 && agu_addr[1:0] != 2'b00));    // LW
 
 // Misaligned store (cause 6): SH at odd addr, SW at non-4B-aligned addr
 wire misalign_store = id_ex_valid && id_ex_is_store &&
-    ((id_ex_funct3[1:0] == 2'b01 && alu_out[0]  != 1'b0) ||      // SH
-     (id_ex_funct3[1:0] == 2'b10 && alu_out[1:0] != 2'b00));     // SW
+    ((id_ex_funct3[1:0] == 2'b01 && agu_addr[0]  != 1'b0) ||     // SH
+     (id_ex_funct3[1:0] == 2'b10 && agu_addr[1:0] != 2'b00));    // SW
 
 wire load_access_fault  = id_ex_valid && id_ex_is_load  && !misalign_load  && pma_data_ex_access_fault;
 wire store_access_fault = id_ex_valid && id_ex_is_store && !misalign_store && pma_data_ex_access_fault;
@@ -746,7 +1060,7 @@ end
 reg  [31:0] trap_mepc_r;
 reg  [31:0] trap_mcause_r;
 reg  [31:0] trap_mtval_r;
-wire mret_in_ex = id_ex_valid && id_ex_is_mret;
+wire mret_in_ex = id_ex_valid && id_ex_is_mret && !mshr_pending;
 
 wire        csr_mstatus_mie;
 wire [31:0] csr_mtvec;
@@ -779,7 +1093,7 @@ always @(posedge clk) begin
         perf_dcache_access_counted <= 1'b0;
     else if ((!mem_stall && !ex_stall) || amo_calc)
         perf_dcache_access_counted <= 1'b0;
-    else if (data_cache_cs)
+    else if (normal_cache_cs)
         perf_dcache_access_counted <= 1'b1;
 end
 
@@ -787,7 +1101,7 @@ wire perf_user_mode;
 reg perf_ex_mem_user;
 reg perf_mem_wb_user;
 
-wire data_cache_miss_pulse = data_cache_cs && !data_cache_cache_hit &&
+wire data_cache_miss_pulse = normal_cache_cs && !data_cache_cache_hit &&
                              !perf_dcache_access_counted;
 
 wire perf_mem_access_first = perf_mem_access && !perf_mem_access_counted; // Pulse
@@ -796,13 +1110,15 @@ assign write_pulse        = perf_mem_access_first && ex_mem_is_store;
 assign mem_uncached_pulse = perf_mem_access_first && data_uncacheable_mem;
 
 
-assign inst_fetch_pulse = fetch_fill_valid;
+assign inst_fetch_pulse = fetch_done && !fetch_discard && !flush;
 
 // A retired instruction was consumed either from the I-cache or from its
 // refill. Exactly one pulse follows instret.
-wire inst_cache_hit_pulse = mem_wb_retire && mem_wb_icache_hit;
-wire inst_cache_miss_pulse = mem_wb_retire && !mem_wb_icache_hit;
-wire inst_cache_user = perf_mem_wb_user;
+wire inst_cache_hit_pulse = (mem_wb_retire && mem_wb_icache_hit) ||
+                            (mshr_complete_fire && mshr_complete_icache_hit);
+wire inst_cache_miss_pulse = (mem_wb_retire && !mem_wb_icache_hit) ||
+                             (mshr_complete_fire && !mshr_complete_icache_hit);
+wire inst_cache_user = mshr_complete_fire ? mshr_complete_user : perf_mem_wb_user;
 
 z_core_csr_file #(
     .DATA_WIDTH(DATA_WIDTH)
@@ -821,14 +1137,14 @@ z_core_csr_file #(
     .meip(meip),
     .mtip(mtip),
     .msip(msip),
-    .instret_pulse(mem_wb_retire),
+    .instret_pulse(mem_wb_retire || mshr_complete_fire),
     .inst_cache_hit_pulse(inst_cache_hit_pulse),
     .inst_cache_user(inst_cache_user),
-    .data_cache_hit_pulse(data_cache_hit_comb),
+    .data_cache_hit_pulse(data_cache_hit_comb && ((MSHR_EN == 0) || !perf_dcache_access_counted)),
     .data_cache_miss_pulse(data_cache_miss_pulse),
     .perf_user_mode(perf_user_mode),
     .data_access_user(perf_ex_mem_user),
-    .instret_user_pulse((mem_wb_retire && perf_mem_wb_user)),
+    .instret_user_pulse((mem_wb_retire && perf_mem_wb_user) || (mshr_complete_fire && mshr_complete_user)),
     .mem_read_pulse(load_pulse),
     .mem_write_pulse(write_pulse),
     .mem_inst_fetch_pulse(inst_fetch_pulse),
@@ -836,6 +1152,7 @@ z_core_csr_file #(
     .branch_misprediction_pulse(prediction_flush && !ex_stall),
     .pipeline_flush_pulse(flush && !ex_stall),
     .inst_cache_miss_pulse(inst_cache_miss_pulse),
+    .perf_mem_inc(perf_mem_inc),
     .mstatus_mie(csr_mstatus_mie),
     .mtvec_out(csr_mtvec),
     .mepc_out(csr_mepc),
@@ -853,14 +1170,17 @@ z_core_csr_file #(
 // 4. Division instruction in EX stage and division not complete yet
 wire div_stall = id_ex_valid && id_ex_is_div && !div_complete;
 
-assign ex_stall = mem_stall ||
+assign ex_stall = ex_stall_base || mul_stall;
+assign ex_stall_base = mem_stall ||
                 (ex_mem_valid && (ex_mem_is_load || ex_mem_is_store) && 
                 (!data_cache_hit_comb && !load_forward_use) &&
-                (!mem_op_pending || mem_busy || mem_op_is_write_buffer_r)) ||
-                div_stall || amo_stall;
+                (!mem_op_pending || mem_busy_m || mem_op_is_write_buffer_r || mem_op_is_mshr_r) &&
+                !(mshr_candidate_miss && mshr_alloc_ready)) ||
+                div_stall || amo_stall || mshr_service_hold || mshr_wb_hold ||
+                mshr_install_hold || mshr_barrier_hold;
 
 // Stall the pipeline (note: fetch_wait does NOT stall EX/MEM/WB stages)
-assign stall = load_use_hazard || fence_stall || ex_stall;
+assign stall = load_use_hazard || mshr_decode_stall || fence_stall || ex_stall || !data_cache_flush_done;
 
 // ##################################################
 //              BRANCH/JUMP CONTROL
@@ -877,8 +1197,13 @@ wire branch_target_misspredict;
 wire [4:0] ghr_out;
 
 wire [31:0] branch_predictor_target = is_branch ? branch_target : (is_jump ? jump_target : 32'b0);
-wire branch_resolve = is_branch && !ex_stall;
-wire jump_resolve   = is_jump   && !ex_stall;
+wire branch_resolve = is_branch && ex_commit;
+wire jump_resolve   = is_jump   && ex_commit;
+
+wire ras_rd_link = (id_ex_rd == 5'd1) || (id_ex_rd == 5'd5);
+wire ras_rs1_link = (id_ex_rs1_addr == 5'd1) || (id_ex_rs1_addr == 5'd5);
+wire ras_is_return = id_ex_is_jalr && ras_rs1_link &&
+                     (!ras_rd_link || (id_ex_rd != id_ex_rs1_addr));
 
 z_core_branch_pred branch_predictor(
     .clk(clk),
@@ -886,9 +1211,14 @@ z_core_branch_pred branch_predictor(
     .branch_taken(branch_taken || is_jump),
     .is_branch(branch_resolve),
     .is_jump(jump_resolve),
+    .spec_jump(is_jump),
+    .is_call(ras_rd_link),
+    .is_return(ras_is_return),
+    .return_addr_wr(id_ex_pc + (id_ex_compressed ? 32'd2 : 32'd4)),
     .inst_addr_wr(id_ex_pc),
     .branch_target_wr(branch_predictor_target),
     .inst_addr_rd(PC),
+    .inst_addr_rd_next(fetch_pc_next),
     .ghr_snapshot(id_ex_ghr_snapshot),
     .branch_taken_pred(branch_taken_pred),
     .branch_target_pred(branch_target_pred),
@@ -968,7 +1298,7 @@ end
 
 always @(posedge clk) begin
     if (amo_load_done)
-        amo_rd_q <= load_forward_use ? load_forward_out : mem_rdata;
+        amo_rd_q <= load_forward_use ? load_forward_word : dmiss_word;
     else if (amo_calc)
         amo_rd_q <= amo_a;
     else if (ex_commit && id_ex_is_sc)
@@ -980,7 +1310,7 @@ end
 //                  WRITE BUFFER
 // ##################################################
 
-wire [DATA_WIDTH-1:0] wb_out_data;
+wire [4*DATA_WIDTH-1:0] wb_out_data;
 wire [ADDR_WIDTH-1:0] wb_out_address;
 wire [STRB_WIDTH-1:0] wb_out_strb;
 wire wb_out_valid;
@@ -1004,13 +1334,15 @@ always @(posedge clk) begin
 end
 
 wire drain_prediction = instruction_hit_pred[2];
-wire mem_can_issue = !mem_op_pending && !fetch_wait && !mem_busy && !mem_ready;
+wire fetch_single = fetch_wait && !fetch_line;
+wire mem_can_issue = !mem_op_pending && !fetch_single && !mem_busy && !mem_ready;
+wire drain_hold = trap_enter_r || mret_in_ex ||
+                  (id_ex_valid && (id_ex_is_branch || id_ex_is_jal || id_ex_is_jalr) && !ex_stall);
 wire drain_wb = (div_stall || full_out || drain_prediction || fence_stall || store_buffer_hazard) && !empty_out
-                && !mem_op_pending && !fetch_wait && !mem_ready && !wb_out_valid
-                && !wb_issue_valid && !mem_busy && (!flush || (prediction_flush && ex_stall));
-wire inst_fetch_can_issue = !mem_busy && !mem_op_pending && !mem_ready
-                            && !drain_wb && !wb_out_valid && !wb_issue_valid
-                            && !(ex_mem_valid && (ex_mem_is_load || ex_mem_is_store || ex_mem_is_amo));
+                && !mem_op_pending && !fetch_single && !mem_ready && !wb_out_valid
+                && !wb_issue_valid && !mem_busy && !drain_hold;
+wire inst_fetch_can_issue = !mem_ready && !drain_wb && !wb_out_valid && !wb_issue_valid && !ifill_end_q
+                            && !(pf_wait && pf_line_q[31:4] == fetch_demand_addr[31:4]);
 
 wire inst_cache_miss_issue = !flush
                             && !fetch_wait
@@ -1018,16 +1350,91 @@ wire inst_cache_miss_issue = !flush
                             && fetch_demand_miss
                             && inst_fetch_can_issue;
 
+wire [31:0] pf_probe_addr;
+wire        pf_probe_hit;
+wire        pf_req;
+wire [31:0] pf_req_addr;
+reg  [31:0] pf_last_line_q;
+wire        pf_line_enter_c = inst_cache_miss_issue ||
+                              (consume_inst && (PC[31:4] != pf_last_line_q[31:4]));
+wire [31:0] pf_line_addr_c  = inst_cache_miss_issue ? fetch_demand_addr : PC;
+reg         pf_line_enter;
+reg  [31:0] pf_line_addr;
+always @(posedge clk) begin
+    if (!rstn) pf_line_enter <= 1'b0;
+    else       pf_line_enter <= pf_line_enter_c;
+    pf_line_addr <= pf_line_addr_c;
+end
+wire        pf_next_cacheable, pf_next_executable;
+wire        wb_drain_want = (div_stall || full_out || drain_prediction || fence_stall || store_buffer_hazard) && !empty_out;
+wire        pf_grant;
+wire        pf_want = pf_req && !pf_wait && !flush && !fetch_demand_miss
+                       && !(fetch_wait && pf_req_addr[31:4] == fetch_pc[31:4])
+                       && !mshr_svc_valid
+                       && !(ex_mem_valid && (ex_mem_is_load || ex_mem_is_store || ex_mem_is_amo))
+                       && !wb_drain_want;
 
-z_core_write_buffer write_buffer_inst(
+wire q_block    = full_out || wb_out_valid || wb_issue_valid;
+wire idem_q_req = fetch_wait && fetch_qpend && fetch_line && !q_block;
+wire ipf_q_req  = pf_want && !q_block && !ifill_end_q;
+assign q_req_m  = idem_q_req || lfb_q_req || ipf_q_req;
+assign q_id_m   = idem_q_req ? 3'd1 : lfb_q_req ? {1'b1, lfb_q_slot} : 3'd2;
+assign q_addr_m = idem_q_req ? fetch_line_addr : lfb_q_req ? lfb_q_addr : pf_req_addr;
+wire   idem_q_gnt = q_gnt_m && idem_q_req;
+assign lfb_q_gnt  = q_gnt_m && !idem_q_req && lfb_q_req;
+assign pf_grant   = q_gnt_m && !idem_q_req && !lfb_q_req && ipf_q_req;
+
+z_core_pma #(.ADDR_WIDTH(ADDR_WIDTH)) pma_prefetch (
+    .addr        (pf_probe_addr),
+    .access_type (PMA_ACCESS_FETCH),
+    .cacheable   (pf_next_cacheable),
+    .readable    (),
+    .writable    (),
+    .executable  (pf_next_executable),
+    .is_io       (),
+    .access_fault()
+);
+
+z_core_iprefetch #(.ADDR_WIDTH(ADDR_WIDTH), .LINE_WORDS(4)) iprefetch (
     .clk(clk),
     .rstn(rstn),
-    .write_back_data(data_cache_dirty_writeback_data),
+    .enable(IPREFETCH_EN != 0),
+    .line_enter(pf_line_enter),
+    .line_addr(pf_line_addr),
+    .probe_addr(pf_probe_addr),
+    .probe_hit(pf_probe_hit),
+    .next_cacheable(pf_next_cacheable && pf_next_executable),
+    .req(pf_req),
+    .req_addr(pf_req_addr),
+    .grant(pf_grant),
+    .cancel(1'b0)
+);
+
+always @(posedge clk) begin
+    if (!rstn) begin
+        pf_wait <= 1'b0;
+        pf_line_q <= 32'b0;
+        pf_last_line_q <= 32'hFFFF_FFFF;
+    end else begin
+        if (consume_inst) pf_last_line_q <= PC;
+        if (pf_done) pf_wait <= 1'b0;
+        else if (pf_grant) begin
+            pf_wait <= 1'b1;
+            pf_line_q <= pf_req_addr;
+        end
+    end
+end
+
+
+z_core_write_buffer #(.DATA_WIDTH(4*DATA_WIDTH)) write_buffer_inst(
+    .clk(clk),
+    .rstn(rstn),
+    .write_back_data(data_cache_dirty_writeback_line),
     .write_back_addr(data_cache_dirty_writeback_addr),
-    .write_back_strb(data_cache_dirty_writeback_strb),
+    .write_back_strb(4'b1111),
     .write_enable(data_cache_dirty_writeback_enabled),
     .read_enable(drain_wb),
-    .load_address(ex_mem_alu_result & ~32'b11),
+    .load_address(mshr_access ? mshr_addr_q : {ex_mem_alu_result[ADDR_WIDTH-1:4], 4'b0000}),
     .load_check(data_cache_cs),
     .wb_out_data(wb_out_data),
     .wb_out_address(wb_out_address),
@@ -1035,11 +1442,14 @@ z_core_write_buffer write_buffer_inst(
     .wb_out_valid(wb_out_valid),
     .full_out(full_out),
     .empty_out(empty_out),
+    .last_slot_out(wb_last_slot),
     .load_forward_out(load_forward_out),
     .load_forward_valid_out(load_forward_valid_out),
     .load_forward_addr_out(load_forward_addr_out),
     .load_forward_strb_out(load_forward_strb_out),
-    .address_pending_out(buffer_address_pending)
+    .address_pending_out(buffer_address_pending),
+    .probe_address(lfb_probe_addr),
+    .probe_hit(wb_probe_hit)
 );
 
 assign fence_stall = if_id_valid && dec_is_fence &&
@@ -1047,7 +1457,7 @@ assign fence_stall = if_id_valid && dec_is_fence &&
                       (ex_mem_valid && (ex_mem_is_load || ex_mem_is_store)) ||
                       data_cache_dirty_writeback_enabled ||
                       !empty_out || wb_out_valid || wb_issue_valid ||
-                      (mem_op_pending && mem_op_is_write_buffer_r));
+                      (mem_op_pending && mem_op_is_write_buffer_r) || mem_wr_out || mshr_pending);
 
 
 // ##################################################
@@ -1061,20 +1471,23 @@ wire [31:0] flush_target = trap_enter_r  ? csr_mtvec :
                                            (id_ex_pc + (id_ex_compressed ? 32'd2 : 32'd4));
 
 assign cache_miss_q = fetch_demand_miss;
+wire [31:0] pc_plus2 = PC + 32'd2;
+wire [31:0] pc_plus4 = PC + 32'd4;
 wire [31:0] next_target = branch_taken_pred ? branch_target_pred :
-                         PC + (fetch_compressed ? 32'd2 : 32'd4);
+                          fetch_compressed ? pc_plus2 : pc_plus4;
+assign fetch_pc_next = flush ? flush_target : consume_inst ? next_target : PC;
+wire fetch_consume_nf = fetch_valid && !stall;
 wire deliver_direct = fetch_valid && fetch_fill_valid && !stall && !flush;
 wire deliver_from_cache = fetch_valid && !fetch_fill_valid && !stall && !flush;
 assign consume_inst = deliver_direct || deliver_from_cache;
-assign instr_cache_wen = fetch_fill_valid && pma_fetch_pc_cacheable;
-assign instr_cache_data_in = mem_rdata;
 
 z_core_fetch_buffer fetch_buffer (
-    .clk(clk), .rstn(rstn), .pc(PC), .consume(consume_inst),
-    .next_pc(next_target), .flush(flush), .flush_pc(flush_target),
+    .clk(clk), .rstn(rstn), .pc(PC), .consume(fetch_consume_nf),
+    .pred_taken(branch_taken_pred), .pred_target(branch_target_pred),
+    .flush(flush), .flush_pc(flush_target),
     .cache_addr(instr_cache_address), .cache_addr_d(instr_cache_address_d),
     .cache_data(instr_cache_data_out), .cache_hit(instr_cache_cache_hit),
-    .fill_valid(fetch_fill_valid), .fill_addr(fetch_pc), .fill_data(mem_rdata),
+    .fill_valid(fetch_fill_valid_nf), .fill_addr(fetch_fill_addr), .fill_data(mem_rdata),
     .valid(fetch_valid), .raw_inst(fetch_raw_inst), .compressed(fetch_compressed),
     .access_fault(fetch_access_fault), .fault_addr(fetch_fault_addr),
     .demand_miss(fetch_demand_miss), .demand_addr(fetch_demand_addr)
@@ -1084,6 +1497,7 @@ always @(posedge clk) begin
     if (!rstn) begin
         PC <= PC_INIT;
         fetch_wait <= 1'b0;
+        fetch_qpend <= 1'b0;
         fetch_discard <= 1'b0;
         fetch_pc <= PC_INIT;
         if_id_ir <= 32'h00000013;
@@ -1097,21 +1511,24 @@ always @(posedge clk) begin
         if_id_ghr_snapshot <= 0;
         if_id_icache_hit <= 0;
     end else begin
-        if (fetch_wait && mem_ready) begin
+        if (fetch_done) begin
             fetch_wait <= 0;
+            fetch_qpend <= 0;
             fetch_discard <= 0;
         end else if (inst_cache_miss_issue) begin
             fetch_wait <= 1;
+            fetch_qpend <= 1;
             fetch_discard <= 0;
             fetch_pc <= fetch_demand_addr;
         end
+        if (idem_q_gnt) fetch_qpend <= 0;
 
         if (!stall) if_id_valid <= 0;
         if (flush) begin
             PC <= flush_target;
             if_id_valid <= 0;
             // Drain abandoned AXI reads before reusing the bus.
-            if (fetch_wait && !mem_ready) fetch_discard <= 1;
+            if (fetch_wait && !fetch_done) fetch_discard <= 1;
         end else if (consume_inst) begin
             if_id_ir <= fetch_raw_inst;
             if_id_pc <= PC;
@@ -1183,7 +1600,7 @@ always @(posedge clk) begin
         id_ex_is_illegal <= 1'b0;
         id_ex_is_iaf <= 1'b0;
         id_ex_ir <= 32'b0;
-    end else if (trap_enter_r || mret_in_ex || ((prediction_flush || load_use_hazard || fence_stall) && !ex_stall)) begin
+    end else if (trap_enter_r || mret_in_ex || ((prediction_flush || load_use_hazard || mshr_decode_stall || fence_stall) && !ex_stall)) begin
         // Insert bubble on flush or load-use hazard.
         // prediction_flush is gated by !ex_stall: if the EX stage is stalled,
         // the jump/branch result hasn't been latched into EX/MEM yet, so we
@@ -1269,6 +1686,10 @@ assign ex_result = id_ex_is_csr   ? csr_read_data :    // CSR read (old value ->
                         id_ex_is_div ? div_final_result :
                         alu_out;
 
+wire normal_mem_wb_take = ((!mem_stall && !ex_stall) || cpu_mem_complete || data_cache_hit_comb || mshr_store_fire) &&
+    !amo_stall && !mshr_load_fire && !mshr_service_hold && !mshr_wb_hold &&
+    !mshr_install_hold && !mshr_barrier_hold;
+
 always @(posedge clk) begin
     if (~rstn) begin
         ex_mem_valid <= 1'b0;
@@ -1280,11 +1701,16 @@ always @(posedge clk) begin
         ex_mem_is_store <= 1'b0;
         ex_mem_is_amo <= 1'b0;
         ex_mem_is_rmw <= 1'b0;
+        ex_mem_is_lr <= 1'b0;
         ex_mem_amo_op <= 4'b0;
         ex_mem_reg_write <= 1'b0;
         ex_mem_retire <= 1'b0;
         ex_mem_icache_hit <= 1'b0;
         perf_ex_mem_user <= 1'b0;
+    end else if (ex_stall && (mshr_load_fire || normal_mem_wb_take)) begin
+        ex_mem_valid <= 1'b0;
+        ex_mem_retire <= 1'b0;
+        ex_mem_reg_write <= 1'b0;
     end else if (!mem_stall && !ex_stall) begin
         ex_mem_alu_result <= ex_result;
         perf_ex_mem_user <= perf_user_mode;
@@ -1295,6 +1721,7 @@ always @(posedge clk) begin
         ex_mem_is_store <= id_ex_is_store && !id_ex_is_amo && (!id_ex_is_sc || sc_pass);
         ex_mem_is_amo <= id_ex_is_amo;
         ex_mem_is_rmw <= id_ex_is_amo || id_ex_is_sc;
+        ex_mem_is_lr <= id_ex_is_lr;
         ex_mem_amo_op <= {id_ex_ir[27], id_ex_ir[31:29]};
         ex_mem_reg_write <= id_ex_reg_write && !id_ex_is_branch && !id_ex_is_store && !id_ex_is_mret && !ex_kill;
         ex_mem_valid <= id_ex_valid && !id_ex_is_branch && !id_ex_is_mret && !ex_kill;
@@ -1316,43 +1743,45 @@ end
 always @* begin
     case (ex_mem_funct3)
         3'b000: case (ex_mem_alu_result[1:0])  // LB (signed)
-            2'b00: mem_load_data = {{24{mem_rdata[7]}},  mem_rdata[7:0]};
-            2'b01: mem_load_data = {{24{mem_rdata[15]}}, mem_rdata[15:8]};
-            2'b10: mem_load_data = {{24{mem_rdata[23]}}, mem_rdata[23:16]};
-            2'b11: mem_load_data = {{24{mem_rdata[31]}}, mem_rdata[31:24]};
+            2'b00: mem_load_data = {{24{dmiss_word[7]}},  dmiss_word[7:0]};
+            2'b01: mem_load_data = {{24{dmiss_word[15]}}, dmiss_word[15:8]};
+            2'b10: mem_load_data = {{24{dmiss_word[23]}}, dmiss_word[23:16]};
+            2'b11: mem_load_data = {{24{dmiss_word[31]}}, dmiss_word[31:24]};
         endcase
         3'b001: case (ex_mem_alu_result[1])  // LH (signed)
-            1'b0: mem_load_data = {{16{mem_rdata[15]}}, mem_rdata[15:0]};
-            1'b1: mem_load_data = {{16{mem_rdata[31]}}, mem_rdata[31:16]};
+            1'b0: mem_load_data = {{16{dmiss_word[15]}}, dmiss_word[15:0]};
+            1'b1: mem_load_data = {{16{dmiss_word[31]}}, dmiss_word[31:16]};
         endcase
-        3'b010: mem_load_data = mem_rdata;  // LW
+        3'b010: mem_load_data = dmiss_word;  // LW
         3'b100: case (ex_mem_alu_result[1:0])  // LBU (unsigned)
-            2'b00: mem_load_data = {24'b0, mem_rdata[7:0]};
-            2'b01: mem_load_data = {24'b0, mem_rdata[15:8]};
-            2'b10: mem_load_data = {24'b0, mem_rdata[23:16]};
-            2'b11: mem_load_data = {24'b0, mem_rdata[31:24]};
+            2'b00: mem_load_data = {24'b0, dmiss_word[7:0]};
+            2'b01: mem_load_data = {24'b0, dmiss_word[15:8]};
+            2'b10: mem_load_data = {24'b0, dmiss_word[23:16]};
+            2'b11: mem_load_data = {24'b0, dmiss_word[31:24]};
         endcase
         3'b101: case (ex_mem_alu_result[1])  // LHU (unsigned)
-            1'b0: mem_load_data = {16'b0, mem_rdata[15:0]};
-            1'b1: mem_load_data = {16'b0, mem_rdata[31:16]};
+            1'b0: mem_load_data = {16'b0, dmiss_word[15:0]};
+            1'b1: mem_load_data = {16'b0, dmiss_word[31:16]};
         endcase
-        default: mem_load_data = mem_rdata;
+        default: mem_load_data = dmiss_word;
     endcase
 end
 
 always @* begin
-    if (data_cache_refill_complete) begin
-        data_cache_data_in = mem_rdata;
-    end else begin
-        case (ex_mem_funct3[1:0])
-            2'b00: data_cache_data_in = {4{ex_mem_rs2_data[7:0]}};
-            2'b01: data_cache_data_in = {2{ex_mem_rs2_data[15:0]}};
-            2'b10: data_cache_data_in = ex_mem_rs2_data;
-            2'b11: data_cache_data_in = {2{ex_mem_rs2_data[15:0]}};
-            default: data_cache_data_in = ex_mem_rs2_data;
-        endcase
-    end
+    case (ex_mem_funct3[1:0])
+        2'b00: data_cache_data_in = {4{ex_mem_rs2_data[7:0]}};
+        2'b01: data_cache_data_in = {2{ex_mem_rs2_data[15:0]}};
+        2'b10: data_cache_data_in = ex_mem_rs2_data;
+        2'b11: data_cache_data_in = {2{ex_mem_rs2_data[15:0]}};
+        default: data_cache_data_in = ex_mem_rs2_data;
+    endcase
 end
+
+reg [DATA_WIDTH-1:0] dmiss_word_q;
+always @(posedge clk)
+    if (dcache_refill_beat && mem_rbeat == ex_mem_alu_result[3:2])
+        dmiss_word_q <= mem_rdata;
+wire [DATA_WIDTH-1:0] dmiss_word = mem_op_is_uncached_r ? mem_rdata : dmiss_word_q;
 
 always @* begin
     case (ex_mem_funct3[1:0])
@@ -1363,15 +1792,15 @@ always @* begin
     endcase
 end
 
-assign data_cache_hit_comb = data_cache_cs && data_cache_cache_hit;
+assign data_cache_hit_comb = normal_cache_cs && data_cache_cache_hit;
 wire data_cache_refill_comb = (data_cache_cs && !data_cache_cache_hit && data_cache_request_refill)
-                             && !load_forward_use && !store_buffer_hazard;
+                             && !load_forward_use && !store_forward_use && !store_buffer_hazard && !mshr_defer_mem && !mshr_service_hold;
 
 always @(posedge clk) begin
     if (~rstn)
         data_cache_hit_q <= 1'b0;
     else
-        data_cache_hit_q <= data_cache_hit_comb && ex_mem_is_load;
+        data_cache_hit_q <= normal_cache_cs && data_cache_cache_hit && ex_mem_is_load;
 end
 
 // PMA uncached path: an EX/MEM load/store to a non-cacheable address
@@ -1399,18 +1828,21 @@ always @(posedge clk) begin
         mem_op_pending <= 1'b0;
         mem_op_is_uncached_r <= 1'b0;
         mem_op_is_write_buffer_r <= 1'b0;
+        mem_op_is_mshr_r <= 1'b0;
         wb_issue_valid <= 1'b0;
         write_buffer_addr_r <= {ADDR_WIDTH{1'b0}};
         mem_data_out_r <= 32'b0;
         mem_wstrb_r <= 4'b1111;
+        mem_wline_r <= {4*DATA_WIDTH{1'b0}};
     end else begin
         if (wb_out_valid) begin
-            mem_data_out_r <= wb_out_data;
-            mem_wstrb_r <= wb_out_strb;
+            mem_wline_r <= wb_out_data;
+            mem_wstrb_r <= 4'b1111;
             write_buffer_addr_r <= wb_out_address;
             if (mem_can_issue) begin
                 mem_op_pending <= 1'b1;
                 mem_op_is_write_buffer_r <= 1'b1;
+                mem_op_is_mshr_r <= 1'b0;
                 wb_issue_valid <= 1'b0;
             end else begin
                 wb_issue_valid <= 1'b1;
@@ -1418,14 +1850,22 @@ always @(posedge clk) begin
         end else if (wb_issue_valid && mem_can_issue) begin
             mem_op_pending <= 1'b1;
             mem_op_is_write_buffer_r <= 1'b1;
+            mem_op_is_mshr_r <= 1'b0;
             wb_issue_valid <= 1'b0;
+        end else if (mshr_bus_launch) begin
+            mem_op_pending <= 1'b1;
+            mem_op_is_write_buffer_r <= 1'b0;
+            mem_op_is_uncached_r <= 1'b0;
+            mem_op_is_mshr_r <= 1'b1;
         end else if(data_cache_refill_comb && mem_can_issue && !wb_issue_valid && !drain_wb) begin // Cache Missed / Writback   Complete -> Refill
             mem_op_pending <= 1'b1;
             mem_op_is_write_buffer_r <= 1'b0;
+            mem_op_is_mshr_r <= 1'b0;
         end else if (uncached_req && !drain_wb) begin
             // PMA uncached: launch a direct AXI load/store. No cache fill on completion.
             mem_op_pending <= 1'b1;
             mem_op_is_uncached_r <= 1'b1;
+            mem_op_is_mshr_r <= 1'b0;
             mem_op_is_write_buffer_r <= 1'b0;
             mem_data_out_r <= uncached_store_data;
             mem_wstrb_r <= ex_mem_is_store ? data_cache_strb : 4'b1111;
@@ -1433,6 +1873,7 @@ always @(posedge clk) begin
             mem_op_pending <= 1'b0;
             mem_op_is_uncached_r <= 1'b0;
             mem_op_is_write_buffer_r <= 1'b0;
+            mem_op_is_mshr_r <= 1'b0;
         end
     end
 end
@@ -1452,7 +1893,7 @@ always @(posedge clk) begin
         mem_wb_funct3 <= 3'b0;
         mem_wb_alu_result_lo <= 2'b0;
         perf_mem_wb_user <= 1'b0;
-    end else if (((!mem_stall && !ex_stall) || cpu_mem_complete || data_cache_hit_comb) && !amo_stall) begin
+    end else if (normal_mem_wb_take) begin
         // Advance MEM/WB pipeline register when:
         // 1. No stalls (neither memory nor EX stage stalled), OR
         // 2. A memory operation just completed (even if stalled, we take the result)
@@ -1521,22 +1962,22 @@ always @(posedge clk) begin
                 trap_enter_r  <= 1'b1;
                 trap_mepc_r   <= id_ex_pc;
                 trap_mcause_r <= {1'b0, 31'd4};   // Load address misaligned
-                trap_mtval_r  <= alu_out;
+                trap_mtval_r  <= agu_addr;
             end else if (misalign_store) begin
                 trap_enter_r  <= 1'b1;
                 trap_mepc_r   <= id_ex_pc;
                 trap_mcause_r <= {1'b0, 31'd6};   // Store/AMO address misaligned
-                trap_mtval_r  <= alu_out;
+                trap_mtval_r  <= agu_addr;
             end else if (load_access_fault) begin
                 trap_enter_r  <= 1'b1;
                 trap_mepc_r   <= id_ex_pc;
                 trap_mcause_r <= {1'b0, 31'd5};   // Load access fault (PMA)
-                trap_mtval_r  <= alu_out;
+                trap_mtval_r  <= agu_addr;
             end else if (store_access_fault) begin
                 trap_enter_r  <= 1'b1;
                 trap_mepc_r   <= id_ex_pc;
                 trap_mcause_r <= {1'b0, 31'd7};   // Store/AMO access fault (PMA)
-                trap_mtval_r  <= alu_out;
+                trap_mtval_r  <= agu_addr;
             end else if (id_ex_is_iaf) begin
                 trap_enter_r  <= 1'b1;
                 trap_mepc_r   <= id_ex_pc;
@@ -1561,7 +2002,7 @@ always @(posedge clk) begin
         end
 
         // Asynchronous interrupts (lower priority than exceptions)
-        if (csr_irq_pending && !flush && !stall && !trap_enter_r &&
+        if (csr_irq_pending && !flush && !stall && !trap_enter_r && !mshr_pending &&
             !(id_ex_valid && (id_ex_is_illegal || id_ex_is_ecall || id_ex_is_ebreak || id_ex_is_iaf ||
                              misalign_branch || misalign_jump || misalign_load || misalign_store ||
                              load_access_fault || store_access_fault))) begin
@@ -1592,6 +2033,7 @@ assign state = {mem_wb_valid, ex_mem_valid, id_ex_valid, if_id_valid, fetch_wait
 // IMPORTANT: Don't assert mem_req when mem_ready is high to avoid race condition
 // where the AXI master starts a new transaction while we're processing the old one.
 always @* begin
+    mem_burst_r = 1'b0;
     if (mem_op_pending && !mem_ready) begin
         mem_req_comb = 1'b1;
         if (mem_op_is_uncached_r) begin
@@ -1600,15 +2042,18 @@ always @* begin
             mem_addr = ex_mem_alu_result & ~32'b11;
         end else if (mem_op_is_write_buffer_r) begin
             mem_wen_comb = 1'b1;
+            mem_burst_r = 1'b1;
             mem_addr = write_buffer_addr_r;
         end else begin
             mem_wen_comb = 1'b0;
-            mem_addr = ex_mem_alu_result;
+            mem_burst_r = 1'b1;
+            mem_addr = data_cache_refill_addr;
         end
-    end else if (fetch_wait && !mem_ready) begin
+    end else if (fetch_single && !mem_ready) begin
         mem_req_comb = 1'b1;
         mem_wen_comb = 1'b0;
-        mem_addr = fetch_pc;  // Use captured fetch_pc, not current PC
+        mem_burst_r = 1'b0;
+        mem_addr = fetch_pc;
     end else begin
         mem_req_comb = 1'b0;
         mem_wen_comb = 1'b0;

@@ -1,10 +1,64 @@
 `timescale 1ns/1ps
 module z_core_compressed_tb;
-    `include "rvc_encodings.vh"
+// Test-side assemblers: construct compressed encodings from semantic operands.
+function automatic [15:0] c_ci(input [2:0] op, input integer rd, input integer imm);
+    c_ci = {op, imm[5], rd[4:0], imm[4:0], 2'b01};
+endfunction
+function automatic [15:0] c_cj(input [2:0] op, input integer offset);
+    c_cj = {op, offset[11], offset[4], offset[9:8], offset[10], offset[6],
+            offset[7], offset[3:1], offset[5], 2'b01};
+endfunction
+function automatic [15:0] c_cb(input bit ne, input integer rs1, input integer offset);
+    c_cb = {2'b11, ne, offset[8], offset[4:3], rs1[2:0], offset[7:6],
+            offset[2:1], offset[5], 2'b01};
+endfunction
+function automatic [15:0] c_mem(input bit store, input integer r, input integer base, input integer offset);
+    c_mem = {store, 2'b10, offset[5:3], base[2:0], offset[2], offset[6], r[2:0], 2'b00};
+endfunction
+function automatic [15:0] c_addi4spn(input integer rd, input integer imm);
+    c_addi4spn = {3'b000, imm[5:4], imm[9:6], imm[2], imm[3], rd[2:0], 2'b00};
+endfunction
+function automatic [15:0] c_addi16sp(input integer imm);
+    c_addi16sp = {3'b011, imm[9], 5'd2, imm[4], imm[6], imm[8:7], imm[5], 2'b01};
+endfunction
+function automatic [15:0] c_shift(input [1:0] op, input integer rd, input integer imm);
+    c_shift = {3'b100, imm[5], op, rd[2:0], imm[4:0], 2'b01};
+endfunction
+function automatic [15:0] c_alu(input [1:0] op, input integer rd, input integer rs2);
+    c_alu = {6'b100011, rd[2:0], op, rs2[2:0], 2'b01};
+endfunction
+function automatic [15:0] c_slli(input integer rd, input integer shamt);
+    c_slli = {3'b000, shamt[5], rd[4:0], shamt[4:0], 2'b10};
+endfunction
+function automatic [15:0] c_lwsp(input integer rd, input integer offset);
+    c_lwsp = {3'b010, offset[5], rd[4:0], offset[4:2], offset[7:6], 2'b10};
+endfunction
+function automatic [15:0] c_swsp(input integer rs2, input integer offset);
+    c_swsp = {3'b110, offset[5:2], offset[7:6], rs2[4:0], 2'b10};
+endfunction
+function automatic [15:0] c_cr(input bit high, input integer rd, input integer rs2);
+    c_cr = {3'b100, high, rd[4:0], rs2[4:0], 2'b10};
+endfunction
+function automatic [31:0] rv_i(input [6:0] op, input integer rd, input [2:0] f3, input integer rs1, input integer imm);
+    rv_i = {imm[11:0], rs1[4:0], f3, rd[4:0], op};
+endfunction
+function automatic [31:0] rv_r(input integer rd, input [2:0] f3, input integer rs1, input integer rs2, input [6:0] f7);
+    rv_r = {f7, rs2[4:0], rs1[4:0], f3, rd[4:0], 7'h33};
+endfunction
+function automatic [31:0] rv_s(input integer rs2, input integer rs1, input integer imm);
+    rv_s = {imm[11:5], rs2[4:0], rs1[4:0], 3'b010, imm[4:0], 7'h23};
+endfunction
+function automatic [31:0] rv_j(input integer rd, input integer imm);
+    rv_j = {imm[20], imm[10:1], imm[11], imm[19:12], rd[4:0], 7'h6f};
+endfunction
+function automatic [31:0] rv_b(input bit ne, input integer rs1, input integer imm);
+    rv_b = {imm[12], imm[10:5], 5'b0, rs1[4:0], 2'b00, ne, imm[4:1], imm[11], 7'h63};
+endfunction
     reg clk=0, rstn=0, mtip=0;
     always #5 clk=~clk;
     wire [31:0] awaddr, wdata, araddr, rdata;
     wire [2:0] awprot, arprot;
+    wire [7:0] awlen, arlen;
     wire [3:0] wstrb;
     wire awvalid, awready, wvalid, wready, bvalid, bready;
     wire arvalid, arready, rvalid, rready;
@@ -13,20 +67,23 @@ module z_core_compressed_tb;
     reg hold_response=0;
     assign rvalid=ram_rvalid && !hold_response;
 
-    z_core_control_u #(.INST_CACHE_DEPTH(64), .DATA_CACHE_DEPTH(16)) uut (
+    wire [2:0] awid, bid, arid, rid;
+    z_core_control_u #(.INST_CACHE_DEPTH(64), .DATA_CACHE_DEPTH(16), .IPREFETCH_EN(0)) uut (
         .clk(clk), .rstn(rstn), .meip(1'b0), .mtip(mtip), .msip(1'b0),
-        .m_axil_awaddr(awaddr), .m_axil_awprot(awprot), .m_axil_awvalid(awvalid), .m_axil_awready(awready),
+        .m_axil_awid(awid), .m_axil_bid(bid), .m_axil_arid(arid), .m_axil_rid(rid),
+        .m_axil_awaddr(awaddr), .m_axil_awprot(awprot), .m_axil_awlen(awlen), .m_axil_awvalid(awvalid), .m_axil_awready(awready),
         .m_axil_wdata(wdata), .m_axil_wstrb(wstrb), .m_axil_wvalid(wvalid), .m_axil_wready(wready),
         .m_axil_bresp(bresp), .m_axil_bvalid(bvalid), .m_axil_bready(bready),
-        .m_axil_araddr(araddr), .m_axil_arprot(arprot), .m_axil_arvalid(arvalid), .m_axil_arready(arready),
+        .m_axil_araddr(araddr), .m_axil_arprot(arprot), .m_axil_arlen(arlen), .m_axil_arvalid(arvalid), .m_axil_arready(arready),
         .m_axil_rdata(rdata), .m_axil_rresp(rresp), .m_axil_rvalid(rvalid), .m_axil_rready(rready)
     );
     axil_ram #(.ADDR_WIDTH(14), .PIPELINE_OUTPUT(1)) ram (
         .clk(clk), .rstn(rstn),
-        .s_axil_awaddr(awaddr[13:0]), .s_axil_awprot(awprot), .s_axil_awvalid(awvalid), .s_axil_awready(awready),
+        .s_axil_awid(awid), .s_axil_bid(bid), .s_axil_arid(arid), .s_axil_rid(rid),
+        .s_axil_awaddr(awaddr[13:0]), .s_axil_awprot(awprot), .s_axil_awlen(awlen), .s_axil_awvalid(awvalid), .s_axil_awready(awready),
         .s_axil_wdata(wdata), .s_axil_wstrb(wstrb), .s_axil_wvalid(wvalid), .s_axil_wready(wready),
         .s_axil_bresp(bresp), .s_axil_bvalid(bvalid), .s_axil_bready(bready),
-        .s_axil_araddr(araddr[13:0]), .s_axil_arprot(arprot), .s_axil_arvalid(arvalid), .s_axil_arready(arready),
+        .s_axil_araddr(araddr[13:0]), .s_axil_arprot(arprot), .s_axil_arlen(arlen), .s_axil_arvalid(arvalid), .s_axil_arready(arready),
         .s_axil_rdata(rdata), .s_axil_rresp(rresp), .s_axil_rvalid(ram_rvalid),
         .s_axil_rready(rready && !hold_response)
     );
@@ -45,7 +102,7 @@ module z_core_compressed_tb;
     reg warm_test=0, warm_started=0;
     always @(posedge clk) if (rstn) begin
         if (uut.trap_enter_r) trap_count=trap_count+1;
-        if (uut.fetch_discard && uut.fetch_wait && uut.mem_ready) discard_count=discard_count+1;
+        if (uut.fetch_discard && uut.fetch_done) discard_count=discard_count+1;
         if (uut.inst_cache_miss_issue) begin
             if (uut.fetch_valid || uut.fetch_wait || uut.flush)
                 $fatal(1,"Instruction AXI request was not a demand miss");
@@ -138,6 +195,7 @@ module z_core_compressed_tb;
         emit16(c_ci(0,8,-2)); emit16(c_slli(8,2)); emit16(c_shift(0,8,1));
         emit16(c_ci(2,10,-8)); emit16(c_shift(1,10,2)); emit16(c_shift(2,10,15));
         emit16(c_alu(0,9,8)); emit16(c_alu(1,9,10));
+        emit32(32'h00000013);
         emit16(c_alu(2,9,8)); emit16(c_alu(3,9,10));
         emit16(c_ci(3,11,-1)); emit16(c_addi16sp(-32)); emit16(c_addi4spn(12,64));
         emit16(c_cr(0,13,9)); emit16(c_cr(1,13,8));
@@ -208,14 +266,14 @@ module z_core_compressed_tb;
         for(i=0;i<20;i=i+1) emit32(rv_i('h13,8,0,8,1));
         emit16(c_cj(5,0)); install_handler(0,0); start();
         timeout=0;
-        while (!(uut.fetch_wait && uut.fetch_pc==24) && timeout<400) begin cycles(1); timeout=timeout+1; end
+        while (!(uut.fetch_wait && uut.fetch_pc==32) && timeout<400) begin cycles(1); timeout=timeout+1; end
         if(timeout==400) $fatal(1,"Did not reach split fetch for interrupt");
         hold_response=1; cycles(3); mtip=1; timeout=0;
         while(!uut.trap_enter_r && timeout<50) begin cycles(1); timeout=timeout+1; end
         if(timeout==50) $fatal(1,"Interrupt blocked behind fetch");
         mtip=0; cycles(3); hold_response=0; cycles(1000);
         check(uut.reg_file.reg_r20_q,32'h80000007,"Interrupt cause");
-        check(uut.reg_file.reg_r21_q,22,"Interrupted split instruction PC");
+        check(uut.reg_file.reg_r21_q,30,"Interrupted split instruction PC");
         check(uut.reg_file.reg_r8_q,20,"Abandoned response is not executed on new path");
         check(uut.reg_file.reg_r24_q,1,"Interrupt handled once");
         if(discard_count==0) $fatal(1,"Abandoned read was not drained");

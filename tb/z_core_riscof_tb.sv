@@ -27,6 +27,8 @@ SOFTWARE.
 //    Runs RISCOF architectural tests with signature dump
 // **************************************************
 
+`include "rtl/z_core_mshr.v"
+`include "rtl/z_core_scoreboard.v"
 `include "rtl/z_core_control_u.v"
 `include "rtl/axil_interconnect.v"
 `include "rtl/axi_mem.v"
@@ -50,6 +52,7 @@ SOFTWARE.
 `include "rtl/z_core_data_cache.v"
 `include "rtl/z_core_pma.v"
 `include "rtl/z_core_write_buffer.v"
+`include "rtl/z_core_iprefetch.v"
 
 module z_core_riscof_tb;
 
@@ -59,7 +62,7 @@ module z_core_riscof_tb;
     parameter STRB_WIDTH = (DATA_WIDTH/8);
     parameter N_GPIO     = 64;
     parameter CACHE_DEPTH = 256;
-    parameter DATA_CACHE_DEPTH = 4096;   // Sets per way of the 2-way data cache
+    parameter DATA_CACHE_DEPTH = 4096;
     localparam DCACHE_IDX_W = $clog2(DATA_CACHE_DEPTH);
     localparam WB_ENTRIES = 8;
 
@@ -97,7 +100,9 @@ module z_core_riscof_tb;
 
     // Interconnect Wires
     wire [S_COUNT*ADDR_WIDTH-1:0]  s_axil_awaddr;
+    wire [2:0]                    s_axil_awid, s_axil_bid, s_axil_arid, s_axil_rid;
     wire [S_COUNT*3-1:0]           s_axil_awprot;
+    wire [S_COUNT*8-1:0] s_axil_awlen;
     wire [S_COUNT-1:0]             s_axil_awvalid;
     wire [S_COUNT-1:0]             s_axil_awready;
     wire [S_COUNT*DATA_WIDTH-1:0]  s_axil_wdata;
@@ -109,6 +114,7 @@ module z_core_riscof_tb;
     wire [S_COUNT-1:0]             s_axil_bready;
     wire [S_COUNT*ADDR_WIDTH-1:0]  s_axil_araddr;
     wire [S_COUNT*3-1:0]           s_axil_arprot;
+    wire [S_COUNT*8-1:0] s_axil_arlen;
     wire [S_COUNT-1:0]             s_axil_arvalid;
     wire [S_COUNT-1:0]             s_axil_arready;
     wire [S_COUNT*DATA_WIDTH-1:0]  s_axil_rdata;
@@ -118,6 +124,7 @@ module z_core_riscof_tb;
 
     wire [M_COUNT*ADDR_WIDTH-1:0]  m_axil_awaddr;
     wire [M_COUNT*3-1:0]           m_axil_awprot;
+    wire [M_COUNT*8-1:0] m_axil_awlen;
     wire [M_COUNT-1:0]             m_axil_awvalid;
     wire [M_COUNT-1:0]             m_axil_awready;
     wire [M_COUNT*DATA_WIDTH-1:0]  m_axil_wdata;
@@ -129,6 +136,7 @@ module z_core_riscof_tb;
     wire [M_COUNT-1:0]             m_axil_bready;
     wire [M_COUNT*ADDR_WIDTH-1:0]  m_axil_araddr;
     wire [M_COUNT*3-1:0]           m_axil_arprot;
+    wire [M_COUNT*8-1:0] m_axil_arlen;
     wire [M_COUNT-1:0]             m_axil_arvalid;
     wire [M_COUNT-1:0]             m_axil_arready;
     wire [M_COUNT*DATA_WIDTH-1:0]  m_axil_rdata;
@@ -158,27 +166,31 @@ module z_core_riscof_tb;
     ) u_interconnect (
         .clk(clk),
         .rst(~rstn),
+        .s_axil_awid(s_axil_awid),
         .s_axil_awaddr(s_axil_awaddr),
-        .s_axil_awprot(s_axil_awprot),
+        .s_axil_awprot(s_axil_awprot), .s_axil_awlen(s_axil_awlen),
         .s_axil_awvalid(s_axil_awvalid),
         .s_axil_awready(s_axil_awready),
         .s_axil_wdata(s_axil_wdata),
         .s_axil_wstrb(s_axil_wstrb),
         .s_axil_wvalid(s_axil_wvalid),
         .s_axil_wready(s_axil_wready),
+        .s_axil_bid(s_axil_bid),
         .s_axil_bresp(s_axil_bresp),
         .s_axil_bvalid(s_axil_bvalid),
         .s_axil_bready(s_axil_bready),
+        .s_axil_arid(s_axil_arid),
         .s_axil_araddr(s_axil_araddr),
-        .s_axil_arprot(s_axil_arprot),
+        .s_axil_arprot(s_axil_arprot), .s_axil_arlen(s_axil_arlen),
         .s_axil_arvalid(s_axil_arvalid),
         .s_axil_arready(s_axil_arready),
+        .s_axil_rid(s_axil_rid),
         .s_axil_rdata(s_axil_rdata),
         .s_axil_rresp(s_axil_rresp),
         .s_axil_rvalid(s_axil_rvalid),
         .s_axil_rready(s_axil_rready),
         .m_axil_awaddr(m_axil_awaddr),
-        .m_axil_awprot(m_axil_awprot),
+        .m_axil_awprot(m_axil_awprot), .m_axil_awlen(m_axil_awlen),
         .m_axil_awvalid(m_axil_awvalid),
         .m_axil_awready(m_axil_awready),
         .m_axil_wdata(m_axil_wdata),
@@ -189,7 +201,7 @@ module z_core_riscof_tb;
         .m_axil_bvalid(m_axil_bvalid),
         .m_axil_bready(m_axil_bready),
         .m_axil_araddr(m_axil_araddr),
-        .m_axil_arprot(m_axil_arprot),
+        .m_axil_arprot(m_axil_arprot), .m_axil_arlen(m_axil_arlen),
         .m_axil_arvalid(m_axil_arvalid),
         .m_axil_arready(m_axil_arready),
         .m_axil_rdata(m_axil_rdata),
@@ -208,21 +220,25 @@ module z_core_riscof_tb;
     ) uut (
         .clk(clk),
         .rstn(rstn),
+        .m_axil_awid(s_axil_awid),
         .m_axil_awaddr(s_axil_awaddr),
-        .m_axil_awprot(s_axil_awprot),
+        .m_axil_awprot(s_axil_awprot), .m_axil_awlen(s_axil_awlen),
         .m_axil_awvalid(s_axil_awvalid),
         .m_axil_awready(s_axil_awready),
         .m_axil_wdata(s_axil_wdata),
         .m_axil_wstrb(s_axil_wstrb),
         .m_axil_wvalid(s_axil_wvalid),
         .m_axil_wready(s_axil_wready),
+        .m_axil_bid(s_axil_bid),
         .m_axil_bresp(s_axil_bresp),
         .m_axil_bvalid(s_axil_bvalid),
         .m_axil_bready(s_axil_bready),
+        .m_axil_arid(s_axil_arid),
         .m_axil_araddr(s_axil_araddr),
-        .m_axil_arprot(s_axil_arprot),
+        .m_axil_arprot(s_axil_arprot), .m_axil_arlen(s_axil_arlen),
         .m_axil_arvalid(s_axil_arvalid),
         .m_axil_arready(s_axil_arready),
+        .m_axil_rid(s_axil_rid),
         .m_axil_rdata(s_axil_rdata),
         .m_axil_rresp(s_axil_rresp),
         .m_axil_rvalid(s_axil_rvalid),
@@ -242,7 +258,7 @@ module z_core_riscof_tb;
         .clk(clk),
         .rstn(rstn),
         .s_axil_awaddr(m_axil_awaddr[0*ADDR_WIDTH +: 26]),
-        .s_axil_awprot(m_axil_awprot[0*3 +: 3]),
+        .s_axil_awprot(m_axil_awprot[0*3 +: 3]), .s_axil_awlen(m_axil_awlen[0*8 +: 8]),
         .s_axil_awvalid(m_axil_awvalid[0]),
         .s_axil_awready(m_axil_awready[0]),
         .s_axil_wdata(m_axil_wdata[0*DATA_WIDTH +: DATA_WIDTH]),
@@ -253,7 +269,7 @@ module z_core_riscof_tb;
         .s_axil_bvalid(m_axil_bvalid[0]),
         .s_axil_bready(m_axil_bready[0]),
         .s_axil_araddr(m_axil_araddr[0*ADDR_WIDTH +: 26]),
-        .s_axil_arprot(m_axil_arprot[0*3 +: 3]),
+        .s_axil_arprot(m_axil_arprot[0*3 +: 3]), .s_axil_arlen(m_axil_arlen[0*8 +: 8]),
         .s_axil_arvalid(m_axil_arvalid[0]),
         .s_axil_arready(m_axil_arready[0]),
         .s_axil_rdata(m_axil_rdata[0*DATA_WIDTH +: DATA_WIDTH]),
@@ -352,7 +368,10 @@ module z_core_riscof_tb;
             $finish;
         end
 
-        $display("RISCOF Test Starting");
+        if ($value$plusargs("timeout_cycles=%d", timeout_cycles)) begin
+            if (timeout_cycles < 1) $fatal(1, "timeout_cycles must be positive");
+        end
+        $display("RISCOF Test Starting (cycle limit %0d)", timeout_cycles);
         $display("  Hex file: %s", hex_file);
         $display("  Sig file: %s", sig_file);
         $display("  Sig range: 0x%08x - 0x%08x", sig_begin, sig_end);
@@ -392,25 +411,51 @@ module z_core_riscof_tb;
 
     // The data cache is write-back: the newest copy of a word lives in the
     // data cache, then in the write buffer (newest entry wins), then in RAM.
-    function [31:0] coherent_read(input integer byte_addr);
-        integer idx, tag, n, p;
+    localparam DC_SETS = DATA_CACHE_DEPTH / 4;
+    localparam DC_SB   = $clog2(DC_SETS);
+    function automatic [31:0] dc_way_word(input way, input [1:0] word, input integer idx);
+        case ({way, word})
+            3'b000: dc_way_word = uut.data_cache.w[0].way0[idx];
+            3'b001: dc_way_word = uut.data_cache.w[1].way0[idx];
+            3'b010: dc_way_word = uut.data_cache.w[2].way0[idx];
+            3'b011: dc_way_word = uut.data_cache.w[3].way0[idx];
+            3'b100: dc_way_word = uut.data_cache.w[0].way1[idx];
+            3'b101: dc_way_word = uut.data_cache.w[1].way1[idx];
+            3'b110: dc_way_word = uut.data_cache.w[2].way1[idx];
+            default: dc_way_word = uut.data_cache.w[3].way1[idx];
+        endcase
+    endfunction
+    reg [1:0] dc_where;
+    function automatic [31:0] dc_lookup(input [31:0] addr);
+        integer idx, k, slot;
+        reg [31:0] tag;
         begin
-            idx = (byte_addr >> 2) % DATA_CACHE_DEPTH;
-            tag = byte_addr >> (2 + DCACHE_IDX_W);
-            if (uut.data_cache.valid_bits_0[idx] && uut.data_cache.tags_0[idx] == tag)
-                coherent_read = uut.data_cache.data_0[idx];
-            else if (uut.data_cache.valid_bits_1[idx] && uut.data_cache.tags_1[idx] == tag)
-                coherent_read = uut.data_cache.data_1[idx];
-            else begin
-                coherent_read = u_axil_ram.mem[byte_addr >> 2];
-                for (n = 0; n < uut.write_buffer_inst.elem_count; n = n + 1) begin
-                    p = (uut.write_buffer_inst.read_pointer + n) % WB_ENTRIES;
-                    if (uut.write_buffer_inst.write_buffer_valid[p] &&
-                        uut.write_buffer_inst.write_buffer_address[p] == (byte_addr & ~3))
-                        coherent_read = uut.write_buffer_inst.write_buffer_data[p];
+            dc_where = 0;
+            dc_lookup = u_axil_ram.mem[addr >> 2];
+            if (addr < 32'h0400_0000) begin
+                idx = (addr >> 4) % DC_SETS;
+                tag = addr >> (4 + DC_SB);
+                if (uut.data_cache.tags_way0[idx] == tag) begin
+                    dc_lookup = dc_way_word(1'b0, addr[3:2], idx); dc_where = 1;
+                end else if (uut.data_cache.tags_way1[idx] == tag) begin
+                    dc_lookup = dc_way_word(1'b1, addr[3:2], idx); dc_where = 1;
+                end else begin
+                    for (k = 0; k < 8; k = k + 1) begin
+                        slot = (uut.write_buffer_inst.read_pointer + k) % 8;
+                        if (k < uut.write_buffer_inst.elem_count &&
+                            uut.write_buffer_inst.write_buffer_valid[slot] &&
+                            uut.write_buffer_inst.write_buffer_address[slot] == {addr[31:4], 4'b0000}) begin
+                            dc_lookup = uut.write_buffer_inst.write_buffer_data[slot][addr[3:2]*32 +: 32];
+                            dc_where = 2;
+                        end
+                    end
                 end
             end
         end
+    endfunction
+
+    function [31:0] coherent_read(input integer byte_addr);
+        coherent_read = dc_lookup(byte_addr);
     endfunction
 
     // Task to dump signature region to file

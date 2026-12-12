@@ -91,7 +91,9 @@ localparam [M_COUNT*32-1:0] M_ADDR_WIDTH_CONF = {
 
 // Interconnect Wires
 wire [S_COUNT*ADDR_WIDTH-1:0]  s_axil_awaddr;
+wire [2:0]                    s_axil_awid, s_axil_bid, s_axil_arid, s_axil_rid;
 wire [S_COUNT*3-1:0]           s_axil_awprot;
+wire [S_COUNT*8-1:0] s_axil_awlen;
 wire [S_COUNT-1:0]             s_axil_awvalid;
 wire [S_COUNT-1:0]             s_axil_awready;
 wire [S_COUNT*DATA_WIDTH-1:0]  s_axil_wdata;
@@ -103,6 +105,7 @@ wire [S_COUNT-1:0]             s_axil_bvalid;
 wire [S_COUNT-1:0]             s_axil_bready;
 wire [S_COUNT*ADDR_WIDTH-1:0]  s_axil_araddr;
 wire [S_COUNT*3-1:0]           s_axil_arprot;
+wire [S_COUNT*8-1:0] s_axil_arlen;
 wire [S_COUNT-1:0]             s_axil_arvalid;
 wire [S_COUNT-1:0]             s_axil_arready;
 wire [S_COUNT*DATA_WIDTH-1:0]  s_axil_rdata;
@@ -112,6 +115,7 @@ wire [S_COUNT-1:0]             s_axil_rready;
 
 wire [M_COUNT*ADDR_WIDTH-1:0]  m_axil_awaddr;
 wire [M_COUNT*3-1:0]           m_axil_awprot;
+wire [M_COUNT*8-1:0] m_axil_awlen;
 wire [M_COUNT-1:0]             m_axil_awvalid;
 wire [M_COUNT-1:0]             m_axil_awready;
 wire [M_COUNT*DATA_WIDTH-1:0]  m_axil_wdata;
@@ -123,6 +127,7 @@ wire [M_COUNT-1:0]             m_axil_bvalid;
 wire [M_COUNT-1:0]             m_axil_bready;
 wire [M_COUNT*ADDR_WIDTH-1:0]  m_axil_araddr;
 wire [M_COUNT*3-1:0]           m_axil_arprot;
+wire [M_COUNT*8-1:0] m_axil_arlen;
 wire [M_COUNT-1:0]             m_axil_arvalid;
 wire [M_COUNT-1:0]             m_axil_arready;
 wire [M_COUNT*DATA_WIDTH-1:0]  m_axil_rdata;
@@ -144,21 +149,25 @@ axil_interconnect #(
     .rst(~rstn), // Active high reset
     
     // Slave Interfaces (Connect to Masters)
+    .s_axil_awid(s_axil_awid),
     .s_axil_awaddr(s_axil_awaddr),
-    .s_axil_awprot(s_axil_awprot),
+    .s_axil_awprot(s_axil_awprot), .s_axil_awlen(s_axil_awlen),
     .s_axil_awvalid(s_axil_awvalid),
     .s_axil_awready(s_axil_awready),
     .s_axil_wdata(s_axil_wdata),
     .s_axil_wstrb(s_axil_wstrb),
     .s_axil_wvalid(s_axil_wvalid),
     .s_axil_wready(s_axil_wready),
+    .s_axil_bid(s_axil_bid),
     .s_axil_bresp(s_axil_bresp),
     .s_axil_bvalid(s_axil_bvalid),
     .s_axil_bready(s_axil_bready),
+    .s_axil_arid(s_axil_arid),
     .s_axil_araddr(s_axil_araddr),
-    .s_axil_arprot(s_axil_arprot),
+    .s_axil_arprot(s_axil_arprot), .s_axil_arlen(s_axil_arlen),
     .s_axil_arvalid(s_axil_arvalid),
     .s_axil_arready(s_axil_arready),
+    .s_axil_rid(s_axil_rid),
     .s_axil_rdata(s_axil_rdata),
     .s_axil_rresp(s_axil_rresp),
     .s_axil_rvalid(s_axil_rvalid),
@@ -166,7 +175,7 @@ axil_interconnect #(
     
     // Master Interfaces (Connect to Slaves)
     .m_axil_awaddr(m_axil_awaddr),
-    .m_axil_awprot(m_axil_awprot),
+    .m_axil_awprot(m_axil_awprot), .m_axil_awlen(m_axil_awlen),
     .m_axil_awvalid(m_axil_awvalid),
     .m_axil_awready(m_axil_awready),
     .m_axil_wdata(m_axil_wdata),
@@ -177,7 +186,7 @@ axil_interconnect #(
     .m_axil_bvalid(m_axil_bvalid),
     .m_axil_bready(m_axil_bready),
     .m_axil_araddr(m_axil_araddr),
-    .m_axil_arprot(m_axil_arprot),
+    .m_axil_arprot(m_axil_arprot), .m_axil_arlen(m_axil_arlen),
     .m_axil_arvalid(m_axil_arvalid),
     .m_axil_arready(m_axil_arready),
     .m_axil_rdata(m_axil_rdata),
@@ -203,21 +212,25 @@ z_core_control_u #(
     .rstn(rstn),
     
     // AXI-Lite Master Interface -> Interconnect Slave 0
+    .m_axil_awid(s_axil_awid),
     .m_axil_awaddr(s_axil_awaddr),
-    .m_axil_awprot(s_axil_awprot),
+    .m_axil_awprot(s_axil_awprot), .m_axil_awlen(s_axil_awlen),
     .m_axil_awvalid(s_axil_awvalid),
     .m_axil_awready(s_axil_awready),
     .m_axil_wdata(s_axil_wdata),
     .m_axil_wstrb(s_axil_wstrb),
     .m_axil_wvalid(s_axil_wvalid),
     .m_axil_wready(s_axil_wready),
+    .m_axil_bid(s_axil_bid),
     .m_axil_bresp(s_axil_bresp),
     .m_axil_bvalid(s_axil_bvalid),
     .m_axil_bready(s_axil_bready),
+    .m_axil_arid(s_axil_arid),
     .m_axil_araddr(s_axil_araddr),
-    .m_axil_arprot(s_axil_arprot),
+    .m_axil_arprot(s_axil_arprot), .m_axil_arlen(s_axil_arlen),
     .m_axil_arvalid(s_axil_arvalid),
     .m_axil_arready(s_axil_arready),
+    .m_axil_rid(s_axil_rid),
     .m_axil_rdata(s_axil_rdata),
     .m_axil_rresp(s_axil_rresp),
     .m_axil_rvalid(s_axil_rvalid),
@@ -226,7 +239,9 @@ z_core_control_u #(
     // Interrupt Inputs (directly wired)
     .meip(1'b0),    // Machine External Interrupt - connect to external interrupt controller
     .mtip(timer_irq), // Machine Timer Interrupt - Connected to timer peripheral
-    .msip(1'b0)     // Machine Software Interrupt - connect to software interrupt source
+    .msip(1'b0),    // Machine Software Interrupt - connect to software interrupt source
+    .perf_sd_full(1'b0),
+    .perf_sd_lcd(1'b0)
 );
 
 
@@ -245,7 +260,7 @@ axil_ram #(
     
     // AXI-Lite Slave Interface <- Interconnect Master 0
     .s_axil_awaddr(m_axil_awaddr[0*ADDR_WIDTH +: 26]), // Truncate to local size
-    .s_axil_awprot(m_axil_awprot[0*3 +: 3]),
+    .s_axil_awprot(m_axil_awprot[0*3 +: 3]), .s_axil_awlen(m_axil_awlen[0*8 +: 8]),
     .s_axil_awvalid(m_axil_awvalid[0]),
     .s_axil_awready(m_axil_awready[0]),
     .s_axil_wdata(m_axil_wdata[0*DATA_WIDTH +: DATA_WIDTH]),
@@ -256,7 +271,7 @@ axil_ram #(
     .s_axil_bvalid(m_axil_bvalid[0]),
     .s_axil_bready(m_axil_bready[0]),
     .s_axil_araddr(m_axil_araddr[0*ADDR_WIDTH +: 26]), // Truncate to local size
-    .s_axil_arprot(m_axil_arprot[0*3 +: 3]),
+    .s_axil_arprot(m_axil_arprot[0*3 +: 3]), .s_axil_arlen(m_axil_arlen[0*8 +: 8]),
     .s_axil_arvalid(m_axil_arvalid[0]),
     .s_axil_arready(m_axil_arready[0]),
     .s_axil_rdata(m_axil_rdata[0*DATA_WIDTH +: DATA_WIDTH]),

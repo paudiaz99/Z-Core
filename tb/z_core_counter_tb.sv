@@ -113,7 +113,11 @@ module z_core_counter_tb;
 
 
     wire [S_COUNT*ADDR_WIDTH-1:0]  s_axil_awaddr;
+
+
+    wire [2:0]                    s_axil_awid, s_axil_bid, s_axil_arid, s_axil_rid;
     wire [S_COUNT*3-1:0]           s_axil_awprot;
+    wire [S_COUNT*8-1:0] s_axil_awlen;
     wire [S_COUNT-1:0]             s_axil_awvalid;
     wire [S_COUNT-1:0]             s_axil_awready;
     wire [S_COUNT*DATA_WIDTH-1:0]  s_axil_wdata;
@@ -125,6 +129,7 @@ module z_core_counter_tb;
     wire [S_COUNT-1:0]             s_axil_bready;
     wire [S_COUNT*ADDR_WIDTH-1:0]  s_axil_araddr;
     wire [S_COUNT*3-1:0]           s_axil_arprot;
+    wire [S_COUNT*8-1:0] s_axil_arlen;
     wire [S_COUNT-1:0]             s_axil_arvalid;
     wire [S_COUNT-1:0]             s_axil_arready;
     wire [S_COUNT*DATA_WIDTH-1:0]  s_axil_rdata;
@@ -134,6 +139,7 @@ module z_core_counter_tb;
 
     wire [M_COUNT*ADDR_WIDTH-1:0]  m_axil_awaddr;
     wire [M_COUNT*3-1:0]           m_axil_awprot;
+    wire [M_COUNT*8-1:0] m_axil_awlen;
     wire [M_COUNT-1:0]             m_axil_awvalid;
     wire [M_COUNT-1:0]             m_axil_awready;
     wire [M_COUNT*DATA_WIDTH-1:0]  m_axil_wdata;
@@ -145,6 +151,7 @@ module z_core_counter_tb;
     wire [M_COUNT-1:0]             m_axil_bready;
     wire [M_COUNT*ADDR_WIDTH-1:0]  m_axil_araddr;
     wire [M_COUNT*3-1:0]           m_axil_arprot;
+    wire [M_COUNT*8-1:0] m_axil_arlen;
     wire [M_COUNT-1:0]             m_axil_arvalid;
     wire [M_COUNT-1:0]             m_axil_arready;
     wire [M_COUNT*DATA_WIDTH-1:0]  m_axil_rdata;
@@ -180,21 +187,27 @@ module z_core_counter_tb;
         .rst(~rstn),
 
 
+        .s_axil_awid(s_axil_awid),
+
+
         .s_axil_awaddr(s_axil_awaddr),
-        .s_axil_awprot(s_axil_awprot),
+        .s_axil_awprot(s_axil_awprot), .s_axil_awlen(s_axil_awlen),
         .s_axil_awvalid(s_axil_awvalid),
         .s_axil_awready(s_axil_awready),
         .s_axil_wdata(s_axil_wdata),
         .s_axil_wstrb(s_axil_wstrb),
         .s_axil_wvalid(s_axil_wvalid),
         .s_axil_wready(s_axil_wready),
+        .s_axil_bid(s_axil_bid),
         .s_axil_bresp(s_axil_bresp),
         .s_axil_bvalid(s_axil_bvalid),
         .s_axil_bready(s_axil_bready),
+        .s_axil_arid(s_axil_arid),
         .s_axil_araddr(s_axil_araddr),
-        .s_axil_arprot(s_axil_arprot),
+        .s_axil_arprot(s_axil_arprot), .s_axil_arlen(s_axil_arlen),
         .s_axil_arvalid(s_axil_arvalid),
         .s_axil_arready(s_axil_arready),
+        .s_axil_rid(s_axil_rid),
         .s_axil_rdata(s_axil_rdata),
         .s_axil_rresp(s_axil_rresp),
         .s_axil_rvalid(s_axil_rvalid),
@@ -202,7 +215,7 @@ module z_core_counter_tb;
 
 
         .m_axil_awaddr(m_axil_awaddr),
-        .m_axil_awprot(m_axil_awprot),
+        .m_axil_awprot(m_axil_awprot), .m_axil_awlen(m_axil_awlen),
         .m_axil_awvalid(m_axil_awvalid),
         .m_axil_awready(m_axil_awready),
         .m_axil_wdata(m_axil_wdata),
@@ -213,7 +226,7 @@ module z_core_counter_tb;
         .m_axil_bvalid(m_axil_bvalid),
         .m_axil_bready(m_axil_bready),
         .m_axil_araddr(m_axil_araddr),
-        .m_axil_arprot(m_axil_arprot),
+        .m_axil_arprot(m_axil_arprot), .m_axil_arlen(m_axil_arlen),
         .m_axil_arvalid(m_axil_arvalid),
         .m_axil_arready(m_axil_arready),
         .m_axil_rdata(m_axil_rdata),
@@ -247,21 +260,27 @@ module z_core_counter_tb;
         .rstn(rstn),
 
 
+        .m_axil_awid(s_axil_awid),
+
+
         .m_axil_awaddr(s_axil_awaddr),
-        .m_axil_awprot(s_axil_awprot),
+        .m_axil_awprot(s_axil_awprot), .m_axil_awlen(s_axil_awlen),
         .m_axil_awvalid(s_axil_awvalid),
         .m_axil_awready(s_axil_awready),
         .m_axil_wdata(s_axil_wdata),
         .m_axil_wstrb(s_axil_wstrb),
         .m_axil_wvalid(s_axil_wvalid),
         .m_axil_wready(s_axil_wready),
+        .m_axil_bid(s_axil_bid),
         .m_axil_bresp(s_axil_bresp),
         .m_axil_bvalid(s_axil_bvalid),
         .m_axil_bready(s_axil_bready),
+        .m_axil_arid(s_axil_arid),
         .m_axil_araddr(s_axil_araddr),
-        .m_axil_arprot(s_axil_arprot),
+        .m_axil_arprot(s_axil_arprot), .m_axil_arlen(s_axil_arlen),
         .m_axil_arvalid(s_axil_arvalid),
         .m_axil_arready(s_axil_arready),
+        .m_axil_rid(s_axil_rid),
         .m_axil_rdata(s_axil_rdata),
         .m_axil_rresp(s_axil_rresp),
         .m_axil_rvalid(s_axil_rvalid),
@@ -285,7 +304,7 @@ module z_core_counter_tb;
 
 
         .s_axil_awaddr(m_axil_awaddr[0*ADDR_WIDTH +: 16]),
-        .s_axil_awprot(m_axil_awprot[0*3 +: 3]),
+        .s_axil_awprot(m_axil_awprot[0*3 +: 3]), .s_axil_awlen(m_axil_awlen[0*8 +: 8]),
         .s_axil_awvalid(m_axil_awvalid[0]),
         .s_axil_awready(m_axil_awready[0]),
         .s_axil_wdata(m_axil_wdata[0*DATA_WIDTH +: DATA_WIDTH]),
@@ -296,7 +315,7 @@ module z_core_counter_tb;
         .s_axil_bvalid(m_axil_bvalid[0]),
         .s_axil_bready(m_axil_bready[0]),
         .s_axil_araddr(m_axil_araddr[0*ADDR_WIDTH +: 16]),
-        .s_axil_arprot(m_axil_arprot[0*3 +: 3]),
+        .s_axil_arprot(m_axil_arprot[0*3 +: 3]), .s_axil_arlen(m_axil_arlen[0*8 +: 8]),
         .s_axil_arvalid(m_axil_arvalid[0]),
         .s_axil_arready(m_axil_arready[0]),
         .s_axil_rdata(m_axil_rdata[0*DATA_WIDTH +: DATA_WIDTH]),
@@ -545,52 +564,62 @@ module z_core_counter_tb;
 
 
 
+    localparam DC_SETS = DATA_CACHE_DEPTH / 4;
+    localparam DC_SB   = $clog2(DC_SETS);
+    function automatic [31:0] dc_way_word(input way, input [1:0] word, input integer idx);
+        case ({way, word})
+            3'b000: dc_way_word = uut.data_cache.w[0].way0[idx];
+            3'b001: dc_way_word = uut.data_cache.w[1].way0[idx];
+            3'b010: dc_way_word = uut.data_cache.w[2].way0[idx];
+            3'b011: dc_way_word = uut.data_cache.w[3].way0[idx];
+            3'b100: dc_way_word = uut.data_cache.w[0].way1[idx];
+            3'b101: dc_way_word = uut.data_cache.w[1].way1[idx];
+            3'b110: dc_way_word = uut.data_cache.w[2].way1[idx];
+            default: dc_way_word = uut.data_cache.w[3].way1[idx];
+        endcase
+    endfunction
+    reg [1:0] dc_where;
+    function automatic [31:0] dc_lookup(input [31:0] addr);
+        integer idx, k, slot;
+        reg [31:0] tag;
+        begin
+            dc_where = 0;
+            dc_lookup = u_axil_ram.mem[addr >> 2];
+            if (addr < 32'h0400_0000) begin
+                idx = (addr >> 4) % DC_SETS;
+                tag = addr >> (4 + DC_SB);
+                if (uut.data_cache.tags_way0[idx] == tag) begin
+                    dc_lookup = dc_way_word(1'b0, addr[3:2], idx); dc_where = 1;
+                end else if (uut.data_cache.tags_way1[idx] == tag) begin
+                    dc_lookup = dc_way_word(1'b1, addr[3:2], idx); dc_where = 1;
+                end else begin
+                    for (k = 0; k < 8; k = k + 1) begin
+                        slot = (uut.write_buffer_inst.read_pointer + k) % 8;
+                        if (k < uut.write_buffer_inst.elem_count &&
+                            uut.write_buffer_inst.write_buffer_valid[slot] &&
+                            uut.write_buffer_inst.write_buffer_address[slot] == {addr[31:4], 4'b0000}) begin
+                            dc_lookup = uut.write_buffer_inst.write_buffer_data[slot][addr[3:2]*32 +: 32];
+                            dc_where = 2;
+                        end
+                    end
+                end
+            end
+        end
+    endfunction
+
+
     task check_mem;
         input [31:0] addr;
         input [31:0] expected;
         input [255:0] test_name;
         reg [31:0] actual;
-        reg [21:0] expected_tag;
-        reg [7:0]  cache_index;
         reg        in_cache;
         reg        in_write_buffer;
-        integer    wb_offset;
-        integer    wb_index;
         begin
             test_count = test_count + 1;
-            in_cache        = 1'b0;
-            in_write_buffer = 1'b0;
-            expected_tag    = addr[31:10];
-            cache_index     = addr[9:2];
-
-
-            if (addr < 32'h0400_0000) begin
-                if (uut.data_cache.valid_bits_0[cache_index] &&
-                    uut.data_cache.tags_0[cache_index] === expected_tag) begin
-                    actual   = uut.data_cache.data_0[cache_index];
-                    in_cache = 1'b1;
-                end else if (uut.data_cache.valid_bits_1[cache_index] &&
-                             uut.data_cache.tags_1[cache_index] === expected_tag) begin
-                    actual   = uut.data_cache.data_1[cache_index];
-                    in_cache = 1'b1;
-                end else begin
-                    actual = u_axil_ram.mem[addr >> 2];
-
-
-                    for (wb_offset = 0; wb_offset < 8; wb_offset = wb_offset + 1) begin
-                        wb_index = (uut.write_buffer_inst.read_pointer + wb_offset) % 8;
-                        if (wb_offset < uut.write_buffer_inst.elem_count &&
-                            uut.write_buffer_inst.write_buffer_valid[wb_index] &&
-                            uut.write_buffer_inst.write_buffer_address[wb_index] == addr) begin
-                            actual = uut.write_buffer_inst.write_buffer_data[wb_index];
-                            in_write_buffer = 1'b1;
-                        end
-                    end
-                end
-            end else begin
-
-                actual = u_axil_ram.mem[addr >> 2];
-            end
+            actual = dc_lookup(addr);
+            in_cache        = (dc_where == 1);
+            in_write_buffer = (dc_where == 2);
 
             if (actual == expected) begin
                 pass_count = pass_count + 1;
@@ -666,7 +695,7 @@ module z_core_counter_tb;
             for (k = 0; k < 8; k = k + 1) begin
                 idx = (uut.write_buffer_inst.read_pointer + k) % 8;
                 if (k < uut.write_buffer_inst.elem_count)
-                    $display("    slot[%0d] addr=0x%08h data=%0d valid=%0b",
+                    $display("    slot[%0d] addr=0x%08h line=%032h valid=%0b",
                              k,
                              uut.write_buffer_inst.write_buffer_address[idx],
                              uut.write_buffer_inst.write_buffer_data[idx],
@@ -742,21 +771,8 @@ module z_core_counter_tb;
 
     function automatic [31:0] read_mem_or_cache;
         input [31:0] addr;
-        reg [21:0] ftag;
-        reg [7:0]  fidx;
         begin
-            ftag = addr[31:10];
-            fidx = addr[9:2];
-            if (addr < 32'h0400_0000 &&
-                uut.data_cache.valid_bits_0[fidx] &&
-                uut.data_cache.tags_0[fidx] === ftag)
-                read_mem_or_cache = uut.data_cache.data_0[fidx];
-            else if (addr < 32'h0400_0000 &&
-                     uut.data_cache.valid_bits_1[fidx] &&
-                     uut.data_cache.tags_1[fidx] === ftag)
-                read_mem_or_cache = uut.data_cache.data_1[fidx];
-            else
-                read_mem_or_cache = u_axil_ram.mem[addr >> 2];
+            read_mem_or_cache = dc_lookup(addr);
         end
     endfunction
 

@@ -1,7 +1,7 @@
 module z_core_wb_store_order_tb;
     reg clk = 0, rstn = 0;
     always #5 clk = ~clk;
-    z_core_control_u #(.INST_CACHE_DEPTH(16), .DATA_CACHE_DEPTH(16)) dut (
+    z_core_control_u #(.MSHR_EN(0), .INST_CACHE_DEPTH(16), .DATA_CACHE_DEPTH(16)) dut (
         .clk(clk), .rstn(rstn), .m_axil_awready(1'b0), .m_axil_wready(1'b0),
         .m_axil_bresp(2'b0), .m_axil_bvalid(1'b0), .m_axil_arready(1'b0),
         .m_axil_rdata(32'b0), .m_axil_rresp(2'b0), .m_axil_rvalid(1'b0),
@@ -21,27 +21,52 @@ module z_core_wb_store_order_tb;
     integer delay_left = 0, i, lane, errors = 0, checks = 0;
     reg [31:0] observed;
 
+    reg bus_rvalid = 0, pending_burst = 0;
+    reg [1:0] bus_rbeat = 0;
+    reg [127:0] pending_line;
+    integer beats_left = 0;
     always @(posedge clk) begin
         if (!rstn) begin
             bus_ready <= 0; bus_busy <= 0; bus_data <= 0; delay_left <= 0;
+            bus_rvalid <= 0; beats_left <= 0;
             for (i = 0; i < 256; i = i + 1) ram[i] <= 0;
         end else begin
             bus_ready <= 0;
-            if (delay_left != 0) begin
+            bus_rvalid <= 0;
+            if (beats_left != 0) begin
+                bus_rvalid <= 1;
+                bus_rbeat <= 4 - beats_left;
+                bus_data <= ram[{pending_addr[9:4], 2'b00} + 4 - beats_left];
+                beats_left <= beats_left - 1;
+                if (beats_left == 1) delay_left <= -1;
+            end else if (delay_left == -1) begin
+                delay_left <= 0; bus_ready <= 1; bus_busy <= 0;
+            end else if (delay_left != 0) begin
                 delay_left <= delay_left - 1;
                 if (delay_left == 1) begin
                     if (pending_write) begin
-                        for (lane = 0; lane < 4; lane = lane + 1)
-                            if (pending_strb[lane])
-                                ram[pending_addr[9:2]][lane*8 +: 8] <= pending_data[lane*8 +: 8];
-                    end else bus_data <= ram[pending_addr[9:2]];
-                    bus_ready <= 1; bus_busy <= 0;
+                        if (pending_burst)
+                            for (lane = 0; lane < 4; lane = lane + 1)
+                                ram[{pending_addr[9:4], 2'b00} + lane] <= pending_line[lane*32 +: 32];
+                        else
+                            for (lane = 0; lane < 4; lane = lane + 1)
+                                if (pending_strb[lane])
+                                    ram[pending_addr[9:2]][lane*8 +: 8] <= pending_data[lane*8 +: 8];
+                        bus_ready <= 1; bus_busy <= 0;
+                    end else if (pending_burst) begin
+                        beats_left <= 4;
+                    end else begin
+                        bus_data <= ram[pending_addr[9:2]];
+                        bus_ready <= 1; bus_busy <= 0;
+                    end
                 end
             end else if (dut.mem_req && !bus_ready) begin
                 pending_addr <= dut.mem_addr;
                 pending_data <= dut.mem_data_out_r;
+                pending_line <= dut.mem_wline_r;
                 pending_strb <= dut.mem_wstrb_r;
                 pending_write <= dut.mem_wen;
+                pending_burst <= dut.mem_burst_r;
                 bus_busy <= 1; delay_left <= 3;
             end
         end
@@ -119,8 +144,11 @@ module z_core_wb_store_order_tb;
         force dut.flush = 0;
         force dut.instruction_hit_pred = drain_hint;
         force dut.mem_busy = bus_busy;
+        force dut.mem_wr_out = 1'b0;
         force dut.mem_ready = bus_ready;
         force dut.mem_rdata = bus_data;
+        force dut.mem_rvalid = bus_rvalid;
+        force dut.mem_rbeat = bus_rbeat;
         force dut.ex_mem_valid = valid;
         force dut.ex_mem_is_load = is_load;
         force dut.ex_mem_is_store = is_store;
