@@ -37,7 +37,10 @@
 ## Block Diagram
 
 <div align="center">
-  <img src="https://github.com/user-attachments/assets/4bbf7820-d755-439e-af04-6aa5481f24fa" alt="centered image">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="doc/images/z-core-soc-dark.svg">
+    <img src="doc/images/z-core-soc-light.svg" alt="Z-Core SoC block diagram">
+  </picture>
   <br>
   <sup>Z-Core SoC Architecture.</sup>
 </div>
