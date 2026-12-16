@@ -52,6 +52,9 @@
   <sup>Z-Core RV32IM Architecture Datapath Diagram.</sup>
 </div>
 
+> [!WARNING]
+> This datapath diagram is outdated. It shows an earlier RV32IM version of the core and does not reflect the current RV32IMAC microarchitecture.
+
 > [!NOTE]
 > For a more detailed description of the Z-Core architecture, see the **[Z-Core Architecture Document](doc/Z_CORE_ARCHITECTURE.md)**, or the following website, where I dive into the details of the processor: https://paudiazcuesta.com/work/z-core/.
 
