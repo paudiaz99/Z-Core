@@ -1476,7 +1476,7 @@ endfunction
         $display("");
         $display(" ___________________________________________________________");
         $display("|           Z-Core RISC-V Processor Test Suite              |");
-        $display("|               RV32IM+Zicsr Instruction Set                |");
+        $display("|              RV32IMAC+Zicsr Instruction Set               |");
         $display("|___________________________________________________________|");
 
         // ==========================================

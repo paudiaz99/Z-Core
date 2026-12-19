@@ -2,7 +2,7 @@
 
 ## Overview
 
-Z-Core is a 32-bit RISC-V processor implementing the **RV32IM** base integer instruction set with the **Zicsr extension** for Control and Status Register access. It uses a **5-stage pipelined architecture** (IF, ID, EX, MEM, WB) with an AXI4-subset memory interface (INCR line bursts + AXI4-Lite peripherals) and supports **M-mode interrupt handling**.
+Z-Core is a 32-bit RISC-V processor implementing the **RV32IMAC** instruction set with the **Zicsr extension** for Control and Status Register access. It uses a **5-stage pipelined architecture** (IF, ID, EX, MEM, WB) with an AXI4-subset memory interface (INCR line bursts + AXI4-Lite peripherals) and supports **M-mode interrupt handling**.
 
 ## Z-Core Architecture Diagram
 
@@ -11,6 +11,9 @@ Z-Core is a 32-bit RISC-V processor implementing the **RV32IM** base integer ins
   <br>
   <sup>Z-Core RV32IM Architecture Datapath Diagram.</sup>
 </div>
+
+> [!WARNING]
+> This datapath diagram is outdated. It shows an earlier RV32IM version of the core and does not reflect the current RV32IMAC microarchitecture.
 
 ## 1. Z-Core Processor (Control Unit) (`z_core_control_u`)
 
@@ -235,7 +238,7 @@ Implements the RISC-V **M-mode Control and Status Registers** per Privileged Spe
 | Address | Name | Access | Description |
 |---------|------|--------|-------------|
 | `0x300` | `mstatus` | RW | Machine status (MIE, MPIE, MPP) |
-| `0x301` | `misa` | RO | ISA description (hardwired RV32IM) |
+| `0x301` | `misa` | RO | ISA description (hardwired RV32IMAC) |
 | `0x304` | `mie` | RW | Interrupt enable bits (MEIE, MTIE, MSIE) |
 | `0x305` | `mtvec` | RW | Trap vector base address |
 | `0x340` | `mscratch` | RW | Scratch register for trap handlers |
@@ -293,7 +296,7 @@ Connects the Control Unit (Master) to multiple Slaves based on the address map. 
 
 ## Supported Instructions
 
-The Z-Core implements the **RV32IM** Instruction Set Architecture with the **Zicsr** extension, supporting the following instructions.
+The Z-Core implements the **RV32IMAC** Instruction Set Architecture with the **Zicsr** extension, supporting the following instructions.
 
 ### R-Type (Register-Register)
 ```
@@ -327,6 +330,16 @@ LUI, AUIPC
 JAL
 ```
 
+### Atomic (A Extension)
+```
+LR.W, SC.W, AMOSWAP.W, AMOADD.W, AMOAND.W, AMOOR.W, AMOXOR.W, AMOMAX.W, AMOMAXU.W, AMOMIN.W, AMOMINU.W
+```
+
+### Compressed (C Extension)
+```
+RV32C: 16-bit forms of the instructions above
+```
+
 ### System (Zicsr Extension)
 ```
 CSRRW, CSRRS, CSRRC, CSRRWI, CSRRSI, CSRRCI
@@ -358,5 +371,5 @@ Read-only aliases are `hpmcounter12`/`hpmcounter12h` (`0xc0c`/`0xc8c`).
 The read-only Machine bank at `0xfc0 + index` / `0xfe0 + index` holds independent
 User-mode counts for indices 0 and 2–12. The M-only baseline has zero User counts;
 the Linux preparation adds M/U privilege qualification. Total counters retain
-their existing meanings. Run `python3 tb/run-dcache-counter.py` for demand-miss,
+their existing meanings. `tb/z_core_counter_tb.sv` covers demand-miss,
 64-bit rollover and alias checks. Linux exposes `perf stat -e dcache-misses -u`.

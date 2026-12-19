@@ -2,7 +2,7 @@
 
 ## Overview
 
-The Z-Core implements a **5-stage pipeline with in-order issue** for the RV32IM instruction set. Independent instructions can complete while older cacheable load and store misses wait in a four-line MSHR. This document describes the pipeline architecture, data flow, hazard handling, memory interface, and implementation details.
+The Z-Core implements a **5-stage pipeline with in-order issue** for the RV32IMAC instruction set. Independent instructions can complete while older cacheable load and store misses wait in a four-line MSHR. This document describes the pipeline architecture, data flow, hazard handling, memory interface, and implementation details.
 
 ### Deferred misses
 

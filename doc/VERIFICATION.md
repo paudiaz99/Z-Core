@@ -47,10 +47,11 @@ This document describes the verification strategy, test coverage, and results fo
 ### Cache Hierarchy (line caches, burst bus, prefetch)
 
 `make -f ../tb/Makefile regression-cache SIM=iverilog` (from `sim/`) runs every
-self-contained bench, checks each log for failure markers, runs the
-data-cache and MSHR counter programs and a short random memory stress, and
-runs `z_core_control_u_tb` again with next-line prefetch disabled
-(`+define+NO_IPREFETCH`) and with blocking misses (`+define+NO_MSHR`).
+self-contained bench, and checks each log for failure markers (add `-j4` to run them in parallel). To
+run the main bench with next-line prefetch disabled or with blocking misses, add
+`DFLAGS=+define+NO_IPREFETCH` or `DFLAGS=+define+NO_MSHR` to `make run`.
+`z_core_counter_tb.sv` and `z_core_memstress_tb.sv` need a program image, so they
+are not part of this target.
 
 | Bench | Covers |
 |-------|--------|
@@ -91,8 +92,8 @@ MMIO loads, wrong-path calls, and handler calls across ECALL/MRET. The overflow
 test checks all 16 retained addresses at the deepest frame. The trap test
 checks that a jump killed by trap entry cannot update the RAS.
 
-Run the main suite from `tb/` with
-`make run SIM=iverilog TB_FILE=z_core_control_u_tb.sv`.
+Run the main suite from `sim/` with
+`make -f ../tb/Makefile run SIM=iverilog TB_FILE=z_core_control_u_tb.sv`.
 
 Run either suite from `sim/` with
 `make -f ../tb/Makefile run SIM=iverilog TB_FILE=z_core_ras_tb.sv`
@@ -563,7 +564,7 @@ Use `SIM=iverilog` or `SIM=questa` if needed (e.g. `make run TB_FILE=z_core_trap
 ```
 ╔═══════════════════════════════════════════════════════════╗
 ║           Z-Core RISC-V Processor Test Suite              ║
-║                  RV32IM Instruction Set                   ║
+║                 RV32IMAC Instruction Set                  ║
 ╚═══════════════════════════════════════════════════════════╝
 
 --- Loading Test 1: Arithmetic Operations ---
@@ -604,13 +605,11 @@ The 2026-11 cache upgrade runs 182 selected architectural tests: **145 pass,
 expectations incompatible with the enabled C extension). The first-five
 feature build introduces no new failures. The final production MSHR rerun also passed 145 tests with the same 37 baseline failures,
 and so did the 2026-11-28 runs with the bus router, AXI IDs, line-fill buffer and posted writes,
-and the 2026-11-29 run with the line-merged MSHR (deferred store misses, store forwarding from the write buffer, overlapped I-side reads);
-see [cache upgrade results](plans/2026-11-14-cache-hierarchy-results.md) for
-configuration, limits and report locations. Earlier 109-test RV32IM reports
+and the 2026-11-29 run with the line-merged MSHR (deferred store misses, store forwarding from the write buffer, overlapped I-side reads). Earlier 109-test RV32IM reports
 used a different suite/configuration.
 
 The main `regression-cache` gate includes the big control bench with MSHRs
-enabled, with prefetch disabled, and with blocking loads selected. Directed
+enabled. The `DFLAGS` above select the builds without prefetch or with blocking loads. Directed
 MSHR checks cover capacity, merged fills, RAW/WAW, subword loads, hit under
 miss, store misses under load misses, a store waiting behind an older load of
 its line, uncached and misaligned store barriers, write-back overlap, fences,
@@ -620,8 +619,7 @@ finite programs verify identical retirement/request totals in both modes,
 including a cached load held behind DIV. Run from `sim/`:
 
 ```bash
-ulimit -v 6000000
-IVERILOG_DUMPER=none timeout 1800s make -s -f ../tb/Makefile regression-cache SIM=iverilog
+IVERILOG_DUMPER=none make -s -j4 -f ../tb/Makefile regression-cache SIM=iverilog
 ```
 
 ### Extended Coverage Tests
@@ -637,7 +635,7 @@ In addition to the official RISCOF tests, Z-Core has been validated with **45 ex
 ## Future Verification Plans
 
 1. [x] RISC-V official compliance tests (RISCOF)
-2. [x] Run full RISCOF test suite for RV32IM
+2. [x] Run full RISCOF test suite for RV32IMAC
 3. [x] Extended coverage tests (riscv_ctg)
 4. [x] Full Zicsr extension and Privilege suite compliance
 5. [ ] Formal verification of critical paths and corner cases

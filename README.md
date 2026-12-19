@@ -112,6 +112,8 @@ Z-Core/
 │   ├── priority_encoder.v
 │   └── flist.vc
 ├── tb/
+│   ├── Makefile                 # Compile, run and regressions
+│   ├── questa/                  # Questa waveform scripts
 │   ├── z_core_control_u_tb.sv   # Main core bench
 │   ├── z_core_alu_tb.v
 │   ├── z_core_alu_ctrl_tb.v
@@ -146,9 +148,7 @@ Z-Core/
 │   ├── EXCEPTIONS_AND_INTERRUPTS.md
 │   ├── UART.md
 │   ├── GPIO.md
-│   ├── TIMER.md
-│   ├── plans/
-│   └── specs/
+│   └── TIMER.md
 └── LICENSE
 ```
 
@@ -156,7 +156,7 @@ Z-Core/
 
 ### Prerequisites
 
-- [QuestaSim FPGA Edition](https://www.altera.com/downloads/simulation-tools/questa-fpgas-pro-edition-software-version-25-3) (questa) or [Altair DSim](https://learn.altair.com/courses/getting-started-with-dsim-elearning) (dsim) for simulation
+- [QuestaSim FPGA Edition](https://www.altera.com/downloads/simulation-tools/questa-fpgas-pro-edition-software-version-25-3) (questa) or [Altair DSim](https://learn.altair.com/courses/getting-started-with-dsim-elearning) (dsim) or [Icarus Verilog](https://steveicarus.github.io/iverilog/) (iverilog) for simulation
 - [GTKWave](http://gtkwave.sourceforge.net/) or [Surfer](https://gitlab.com/surfer-project/surfer) for waveform viewing (optional)
 - [Slang - System Verilog Language Services](https://github.com/MikePopoloski/slang) for linting (optional)
 
@@ -172,7 +172,7 @@ mkdir -p sim
 ```
 
 ### Running Tests
-- assumes Questa FPGA Edition or Altair DSim is installed and contained in user's PATH environment variable 
+- assumes Questa FPGA Edition, Altair DSim or Icarus Verilog is installed and contained in user's PATH environment variable 
 
 ```bash
 # Run full system batch-mode test using Questa Sim (default)
@@ -194,6 +194,10 @@ make -f ../tb/Makefile run SIM=dsim
 # Run full system debug test using Altair Dsim
 cd sim
 make -f ../tb/Makefile run SIM=dsim debug=1
+
+# Run every self-contained testbench in parallel using Icarus Verilog
+cd sim
+make -j4 -f ../tb/Makefile all SIM=iverilog
 ```
 
 ### Compressed ISA regression
@@ -205,7 +209,7 @@ From `sim/`, run `make -f ../tb/Makefile regression-rvc SIM=iverilog`. The main 
 ```
   ___________________________________________________________
  |           Z-Core RISC-V Processor Test Suite              |
- |               RV32IM+Zicsr Instruction Set                |
+ |              RV32IMAC+Zicsr Instruction Set               |
  |___________________________________________________________|
  
  --- Loading Test 1: Arithmetic Operations ---
